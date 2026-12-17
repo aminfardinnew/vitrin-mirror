@@ -1,6 +1,7 @@
 import Cocoa
 import CryptoKit
 import IOKit
+import Security
 
 /// Pro licensing for the website (Developer ID) build.
 /// Server contract: https://vitrinmirror.com/api/{activate,validate,deactivate}
@@ -14,6 +15,39 @@ final class License {
     static let offlineGraceDays: Double = 14
     static let freeSessionMinutes: Double = 10
     static let changed = Notification.Name("VMLicenseChanged")
+    static let trialDays: Double = 7
+
+    // MARK: free trial (website edition): full Pro for 7 days from the first launch
+    private static let kcService = "com.vitrinnetwork.mirror.trial"
+    private static func kcRead() -> Date? {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: kcService, kSecAttrAccount as String: "start",
+                                kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
+        var out: AnyObject?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data, let s = String(data: d, encoding: .utf8), let t = Double(s) else { return nil }
+        return Date(timeIntervalSince1970: t)
+    }
+    private static func kcWrite(_ d: Date) {
+        let data = Data(String(d.timeIntervalSince1970).utf8)
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: kcService, kSecAttrAccount as String: "start", kSecValueData as String: data]
+        SecItemAdd(q as CFDictionary, nil)
+    }
+    lazy var trialStart: Date = {
+        let ud = UserDefaults.standard
+        let a = Self.kcRead(), b = ud.object(forKey: "trialStart") as? Date
+        let d = [a, b].compactMap { $0 }.min() ?? Date()
+        if a == nil { Self.kcWrite(d) }
+        ud.set(d, forKey: "trialStart")
+        return d
+    }()
+    var trialEnds: Date { trialStart.addingTimeInterval(Self.trialDays * 86400) }
+    var inTrial: Bool {
+        #if MAS
+        return false
+        #else
+        return !hasLicense && Date() < trialEnds
+        #endif
+    }
+    var trialDaysLeft: Int { max(0, Int(ceil(trialEnds.timeIntervalSinceNow / 86400))) }
 
     struct Info: Codable { let key: String; let device_id: String; let plan: String; let expires_at: String?; let issued_at: String }
 
@@ -36,6 +70,14 @@ final class License {
         #if MAS
         return Store.shared.isPro
         #else
+        return hasLicense || inTrial
+        #endif
+    }
+    /// a real, valid paid/gift license (not the trial)
+    var hasLicense: Bool {
+        #if MAS
+        return Store.shared.isPro
+        #else
         guard let info, info.key == key, info.device_id == deviceID else { return false }
         if let e = info.expires_at, let d = Self.iso(e), d < Date() { return false }
         let last = ud.double(forKey: "licenseValidatedAt")
@@ -47,7 +89,8 @@ final class License {
         #if MAS
         return Store.shared.isPro ? "Pro" : "Free"
         #else
-        guard isPro, let info else { return "Free" }
+        if inTrial { return "Free Trial · \(trialDaysLeft) day\(trialDaysLeft == 1 ? "" : "s") left" }
+        guard hasLicense, let info else { return "Free" }
         switch info.plan {
         case "monthly": return "Pro · Monthly"
         case "yearly": return "Pro · Yearly"
@@ -164,7 +207,7 @@ enum Watermark {
         let s = NSAttributedString(string: text, attributes: attrs)
         let ts = s.size()
         let pad = fs * 0.6
-        let box = CGRect(x: (size.width - ts.width) / 2 - pad, y: size.height * 0.06, width: ts.width + pad * 2, height: ts.height + pad * 0.8)
+        let box = CGRect(x: (size.width - ts.width) / 2 - pad, y: size.height * 0.46, width: ts.width + pad * 2, height: ts.height + pad * 0.8)
         c.saveGState()
         c.addPath(CGPath(roundedRect: box, cornerWidth: box.height / 2, cornerHeight: box.height / 2, transform: nil))
         c.setFillColor(NSColor(srgbRed: 0.02, green: 0.42, blue: 0.47, alpha: 0.7).cgColor); c.fillPath()
@@ -237,7 +280,7 @@ final class LicenseWindow: NSObject {
 
     private func refresh() {
         let L = License.shared
-        if L.isPro {
+        if L.hasLicense {
             var s = L.planLabel
             if let e = L.expiryText { s += " · renews/expires \(e)" }
             if let m = L.email { s += "\n\(m)" }
@@ -246,7 +289,10 @@ final class LicenseWindow: NSObject {
             button.title = "Deactivate"; button.action = #selector(deactivate)
             status.stringValue = "Thank you! All Pro features are unlocked on this Mac."; status.textColor = .systemGreen
         } else {
-            planLabel.stringValue = "Free: watermark and \(Int(License.freeSessionMinutes))-minute sessions. Pro removes both."
+            planLabel.stringValue = L.inTrial
+                ? "Free trial: all Pro features for \(L.trialDaysLeft) more day\(L.trialDaysLeft == 1 ? "" : "s"). Then watermark and \(Int(License.freeSessionMinutes))-minute sessions."
+                : "Trial ended. Free: watermark and \(Int(License.freeSessionMinutes))-minute sessions. Pro removes both."
+            planLabel.maximumNumberOfLines = 2
             field.isEditable = true
             button.title = "Activate"; button.action = #selector(activate)
             if status.textColor == .systemGreen { status.stringValue = "" }

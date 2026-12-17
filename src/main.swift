@@ -75,6 +75,42 @@ enum Geo {
         c.addPath(CGPath(roundedRect: isl, cornerWidth: h / 2, cornerHeight: h / 2, transform: nil))
         c.setFillColor(NSColor.black.cgColor); c.fillPath()
     }
+    /// "Vitrin Mirror" brand pill (rendered once per size); h = pill height in pixels
+    private static var brandCache: [Int: CGImage] = [:]
+    private static let brandLock = NSLock()
+    static func brandImage(h: CGFloat) -> CGImage? {
+        let key = Int(h.rounded())
+        brandLock.lock(); defer { brandLock.unlock() }
+        if let c = brandCache[key] { return c }
+        let fs = h * 0.5
+        let str = NSAttributedString(string: "Vitrin Mirror", attributes: [.font: NSFont.systemFont(ofSize: fs, weight: .bold), .foregroundColor: NSColor.white])
+        let ic = h * 0.68, pad = h * 0.34
+        let w = pad + ic + h * 0.22 + str.size().width + pad * 1.1
+        guard let c = CGContext(data: nil, width: Int(w.rounded(.up)), height: key, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let box = CGRect(x: 0, y: 0, width: w.rounded(.up), height: CGFloat(key))
+        c.addPath(CGPath(roundedRect: box, cornerWidth: box.height / 2, cornerHeight: box.height / 2, transform: nil))
+        c.setFillColor(NSColor(srgbRed: 0.02, green: 0.42, blue: 0.47, alpha: 0.82).cgColor); c.fillPath()
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false)
+        App.makeIcon(ic).draw(in: NSRect(x: pad, y: (box.height - ic) / 2, width: ic, height: ic))
+        str.draw(at: NSPoint(x: pad + ic + h * 0.22, y: (box.height - str.size().height) / 2))
+        NSGraphicsContext.restoreGraphicsState()
+        let img = c.makeImage()
+        brandCache[key] = img
+        return img
+    }
+    /// brand pill frame inside the screen area (bottom centre)
+    static func brandRect(screen ir: CGRect, image: CGImage) -> CGRect {
+        let h = CGFloat(image.height), w = CGFloat(image.width)
+        return CGRect(x: (ir.midX - w / 2).rounded(), y: (ir.minY + min(ir.width, ir.height) * 0.012).rounded(), width: w, height: h)
+    }
+    static func brandHeight(screen ir: CGRect) -> CGFloat { max(12, min(ir.width, ir.height) * 0.05) }
+    static func drawBrand(_ c: CGContext, _ r: CGRect, _ s: FrameStyle) {
+        let ir = s == .none ? r : inner(r, s)
+        guard let b = brandImage(h: brandHeight(screen: ir)) else { return }
+        c.draw(b, in: brandRect(screen: ir, image: b))
+    }
     /// full framed image (transparent background)
     static func framed(_ img: CGImage, style: FrameStyle) -> CGImage? {
         let v = CGSize(width: img.width, height: img.height)
@@ -89,6 +125,7 @@ enum Geo {
         c.draw(img, in: ir)
         c.restoreGState()
         drawIsland(c, r, style)
+        drawBrand(c, r, style)
         return c.makeImage()
     }
 }
@@ -101,6 +138,25 @@ final class BezelView: NSView {
     let island = CALayer()
     let label = NSTextField(labelWithString: "")
     var hasVideo = false { didSet { label.isHidden = hasVideo; screen.isHidden = !hasVideo; needsLayout = true } }
+    /// brand strip above the device ("Vitrin Mirror" name tag)
+    static let header: CGFloat = 34
+    let toolbar = NSView()
+    let brand = CALayer()
+    private(set) var recBtn: NSButton!
+    let recLabel = NSTextField(labelWithString: "")
+    var onClose: (() -> Void)?, onShot: (() -> Void)?, onRecord: (() -> Void)?
+    @objc private func tapClose() { onClose?() }
+    @objc private func tapShot() { onShot?() }
+    @objc private func tapRec() { onRecord?() }
+    func setRecording(_ on: Bool, elapsed: TimeInterval = 0) {
+        recBtn.image = NSImage(systemSymbolName: on ? "stop.circle.fill" : "record.circle", accessibilityDescription: nil)
+        recBtn.contentTintColor = on ? NSColor.systemRed : .white
+        recLabel.isHidden = !on
+        recLabel.stringValue = String(format: "%02d:%02d", Int(elapsed) / 60, Int(elapsed) % 60)
+        toolbar.frame.size.width = on ? 146 : 98
+        needsLayout = true
+    }
+    var devRect: NSRect { NSRect(x: 0, y: 0, width: bounds.width, height: max(1, bounds.height - Self.header)) }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -122,7 +178,29 @@ final class BezelView: NSView {
         label.maximumNumberOfLines = 6
         label.lineBreakMode = .byWordWrapping
         addSubview(label)
-        setMessage("Waiting for iPhone…\n\nOn your iPhone: Control Center ›\nScreen Mirroring › Vitrin Mirror")
+        // app name inside the picture (also in screenshots and recordings)
+        brand.contentsGravity = .resizeAspect
+        screenHost.layer?.addSublayer(brand)
+        // toolbar above the device: close · screenshot · record
+        toolbar.wantsLayer = true
+        toolbar.layer?.backgroundColor = NSColor(srgbRed: 0.03, green: 0.20, blue: 0.23, alpha: 0.88).cgColor
+        toolbar.layer?.cornerRadius = 13
+        func btn(_ sym: String, _ tip: String, _ act: Selector) -> NSButton {
+            let b = NSButton(image: NSImage(systemSymbolName: sym, accessibilityDescription: tip)!, target: self, action: act)
+            b.isBordered = false; b.contentTintColor = .white; b.toolTip = tip
+            b.symbolConfiguration = .init(pointSize: 13, weight: .semibold)
+            return b
+        }
+        let close = btn("xmark", "Close", #selector(tapClose))
+        let shot = btn("camera.fill", "Screenshot (⌘S)", #selector(tapShot))
+        recBtn = btn("record.circle", "Record (⌘R)", #selector(tapRec))
+        recLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .bold); recLabel.textColor = .white
+        recLabel.isHidden = true
+        for (i, b) in [close, shot, recBtn!].enumerated() { b.frame = NSRect(x: 6 + CGFloat(i) * 30, y: 1, width: 26, height: 24); toolbar.addSubview(b) }
+        recLabel.frame = NSRect(x: 96, y: 5, width: 46, height: 16); toolbar.addSubview(recLabel)
+        toolbar.frame = NSRect(x: 0, y: 0, width: 98, height: 26)
+        addSubview(toolbar)
+        setMessage(App.waitText)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -137,24 +215,33 @@ final class BezelView: NSView {
 
     override func layout() {
         super.layout()
-        let ir = Geo.inner(bounds, style)
+        let ir = Geo.inner(devRect, style)
         screenHost.frame = ir
-        screenHost.layer?.cornerRadius = Geo.innerRadius(bounds, style)
+        screenHost.layer?.cornerRadius = Geo.innerRadius(devRect, style)
+        toolbar.frame.origin = NSPoint(x: ((bounds.width - toolbar.frame.width) / 2).rounded(), y: bounds.height - Self.header + 4)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         screen.frame = screenHost.bounds
         let w = ir.width * 0.31, h = ir.width * 0.088
         island.frame = CGRect(x: (ir.width - w) / 2, y: ir.height - h - ir.width * 0.03, width: w, height: h)
         island.cornerRadius = h / 2
         island.isHidden = style == .none || ir.height <= ir.width || !hasVideo
+        let sc = window?.backingScaleFactor ?? 2
+        let local = CGRect(origin: .zero, size: ir.size)
+        if let b = Geo.brandImage(h: Geo.brandHeight(screen: local) * sc) {
+            brand.contents = b
+            let br = Geo.brandRect(screen: CGRect(origin: .zero, size: CGSize(width: ir.width * sc, height: ir.height * sc)), image: b)
+            brand.frame = CGRect(x: br.minX / sc, y: br.minY / sc, width: br.width / sc, height: br.height / sc)
+        }
+        brand.isHidden = !hasVideo
         CATransaction.commit()
-        label.frame = NSRect(x: 16, y: bounds.midY - 60, width: bounds.width - 32, height: 120)
+        label.frame = NSRect(x: 16, y: devRect.midY - 60, width: bounds.width - 32, height: 120)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let c = NSGraphicsContext.current?.cgContext else { return }
         // near-invisible fill so the transparent rounded corners still catch the mouse (corner resize)
         c.setFillColor(NSColor(white: 0, alpha: 0.004).cgColor); c.fill(bounds)
-        Geo.drawBody(c, bounds, style)
+        Geo.drawBody(c, devRect, style)
     }
     override var mouseDownCanMoveWindow: Bool { false }
     override var isOpaque: Bool { false }
@@ -164,7 +251,10 @@ final class BezelView: NSView {
     private let grip: CGFloat = 22
     override func hitTest(_ p: NSPoint) -> NSView? {
         guard let sv = superview else { return self }
-        return bounds.contains(convert(p, from: sv)) ? self : nil
+        let q = convert(p, from: sv)
+        guard bounds.contains(q) else { return nil }
+        if toolbar.frame.contains(q), let hit = toolbar.hitTest(convert(q, to: toolbar.superview)), hit is NSButton { return hit }
+        return self
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     private func edges(_ p: NSPoint) -> (l: Bool, r: Bool, b: Bool, t: Bool) {
@@ -193,7 +283,8 @@ final class BezelView: NSView {
         guard let win = window else { return }
         let ed = edges(convert(e.locationInWindow, from: nil))
         guard ed.l || ed.r || ed.b || ed.t else { win.performDrag(with: e); return }
-        let start = NSEvent.mouseLocation, f0 = win.frame, aspect = f0.width / f0.height
+        let hd = Self.header
+        let start = NSEvent.mouseLocation, f0 = win.frame, aspect = f0.width / max(1, f0.height - hd)
         let maxH = (win.screen?.visibleFrame.height ?? 2000) * 1.0
         while let ev = win.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
             if ev.type == .leftMouseUp { break }
@@ -206,23 +297,24 @@ final class BezelView: NSView {
             if horiz && vert { dw = abs(dx) > abs(dy * aspect) ? dx : dy * aspect }
             else if horiz { dw = dx } else { dw = dy * aspect }
             var w = f0.width + dw
-            var h = w / aspect
+            var h = w / aspect + hd
             let minLong: CGFloat = 220
-            if max(w, h) < minLong { if w >= h { w = minLong; h = w / aspect } else { h = minLong; w = h * aspect } }
-            if h > maxH { h = maxH; w = h * aspect }
+            if max(w, h - hd) < minLong { if w >= h - hd { w = minLong; h = w / aspect + hd } else { h = minLong + hd; w = (h - hd) * aspect } }
+            if h > maxH { h = maxH; w = (h - hd) * aspect }
             let x = ed.l ? f0.maxX - w : (horiz ? f0.minX : f0.midX - w / 2)
             let y = ed.t ? f0.minY : f0.maxY - h   // top edge: keep bottom fixed, otherwise keep top fixed
             win.setFrame(NSRect(x: x.rounded(), y: y.rounded(), width: w.rounded(), height: h.rounded()), display: true)
         }
-        onResize?(max(win.frame.width, win.frame.height))
+        onResize?(max(win.frame.width, win.frame.height - hd))
     }
 
     override func magnify(with e: NSEvent) {
         guard let win = window else { return }
         let f = win.frame, s = 1 + e.magnification
-        let w = max(160, f.width * s), h = w * f.height / f.width
+        let hd = Self.header
+        let w = max(160, f.width * s), h = w * (f.height - hd) / f.width + hd
         win.setFrame(NSRect(x: f.midX - w / 2, y: f.midY - h / 2, width: w, height: h), display: true)
-        if e.phase == .ended || e.phase == .cancelled { onResize?(max(w, h)) }
+        if e.phase == .ended || e.phase == .cancelled { onResize?(max(w, h - hd)) }
     }
 }
 
@@ -362,44 +454,106 @@ final class AirAudio {
     }
 }
 
-// MARK: - Recorder
+// MARK: - Output folders (App Store edition is sandboxed: Pictures/Movies only)
+enum Out {
+    static func dir(movies: Bool) -> URL {
+        #if MAS
+        let home = URL(fileURLWithPath: String(cString: getpwuid(getuid())!.pointee.pw_dir))
+        let d = home.appendingPathComponent(movies ? "Movies/Vitrin Mirror" : "Pictures/Vitrin Mirror")
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+        #else
+        return FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
+        #endif
+    }
+}
+
+// MARK: - Recorder (framed video: device frame + app name, transparent background)
 final class Recorder {
     private var writer: AVAssetWriter?
     private var input: AVAssetWriterInput?
     private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
     private var t0: CFTimeInterval = 0
     private let q = DispatchQueue(label: "rec")
+    private let ci = CIContext(options: [.cacheIntermediates: false])
+    private var body: CIImage?, mask: CIImage?, overlay: CIImage?
+    private var innerR = CGRect.zero, outSize = CGSize.zero
     private(set) var url: URL?
-    var isRecording: Bool { writer != nil }
+    private(set) var startedAt: Date?
+    var style: FrameStyle = .black
+    var isRecording: Bool { writer != nil || pendingStart }
+    private var pendingStart = false
 
     func start() {
         let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-        url = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0].appendingPathComponent("Vitrin Mirror Recording \(df.string(from: Date())).mov")
-        q.sync { writer = nil; t0 = 0 }
-        pendingStart = true
+        url = Out.dir(movies: true).appendingPathComponent("Vitrin Mirror Recording \(df.string(from: Date())).mov")
+        q.sync { writer = nil; t0 = 0; pendingStart = true }
+        startedAt = Date()
     }
-    private var pendingStart = false
+
+    private func layer(_ size: CGSize, _ draw: (CGContext) -> Void, gray: Bool = false) -> CIImage? {
+        let cs = gray ? CGColorSpaceCreateDeviceGray() : CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let c = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0, space: cs,
+                                bitmapInfo: gray ? CGImageAlphaInfo.none.rawValue : CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        draw(c)
+        return c.makeImage().map { CIImage(cgImage: $0) }
+    }
+
+    private func prepare(src: CGSize) {
+        let o = Geo.outer(for: src, style: style)
+        outSize = CGSize(width: CGFloat(Int(o.width) & ~1), height: CGFloat(Int(o.height) & ~1))
+        let r = CGRect(origin: .zero, size: outSize)
+        innerR = style == .none ? r : Geo.inner(r, style)
+        let irad = Geo.innerRadius(r, style)
+        body = layer(outSize) { Geo.drawBody($0, r, self.style) }
+        mask = layer(outSize, { c in
+            c.setFillColor(gray: 0, alpha: 1); c.fill(r)
+            c.addPath(CGPath(roundedRect: self.innerR, cornerWidth: irad, cornerHeight: irad, transform: nil))
+            c.setFillColor(gray: 1, alpha: 1); c.fillPath()
+        }, gray: true)
+        overlay = layer(outSize) { Geo.drawIsland($0, r, self.style); Geo.drawBrand($0, r, self.style) }
+    }
 
     func append(_ pb: CVPixelBuffer) {
         q.async { [self] in
             if pendingStart {
                 pendingStart = false
                 guard let url else { return }
-                let w = CVPixelBufferGetWidth(pb) & ~1, h = CVPixelBufferGetHeight(pb) & ~1
+                prepare(src: CGSize(width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb)))
                 guard let wr = try? AVAssetWriter(outputURL: url, fileType: .mov) else { return }
-                let inp = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: w, AVVideoHeightKey: h])
+                var inp = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.hevcWithAlpha,
+                                                                                 AVVideoWidthKey: Int(outSize.width), AVVideoHeightKey: Int(outSize.height)])
+                if !wr.canAdd(inp) {
+                    inp = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: Int(outSize.width), AVVideoHeightKey: Int(outSize.height)])
+                }
                 inp.expectsMediaDataInRealTime = true
                 wr.add(inp)
-                adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: inp, sourcePixelBufferAttributes: nil)
+                adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: inp, sourcePixelBufferAttributes: [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                    kCVPixelBufferWidthKey as String: Int(outSize.width), kCVPixelBufferHeightKey as String: Int(outSize.height),
+                    kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]])
                 wr.startWriting(); wr.startSession(atSourceTime: .zero)
                 writer = wr; input = inp; t0 = CACurrentMediaTime()
             }
-            guard let input, let adaptor, writer != nil, input.isReadyForMoreMediaData else { return }
-            adaptor.append(pb, withPresentationTime: CMTime(seconds: CACurrentMediaTime() - t0, preferredTimescale: 600))
+            guard let input, let adaptor, writer != nil, input.isReadyForMoreMediaData, let pool = adaptor.pixelBufferPool,
+                  let body, let mask, let overlay else { return }
+            var out: CVPixelBuffer?
+            guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out) == kCVReturnSuccess, let out else { return }
+            // video scaled (aspect fill) into the screen area
+            let v = CIImage(cvPixelBuffer: pb)
+            let sc = max(innerR.width / v.extent.width, innerR.height / v.extent.height)
+            let vw = v.extent.width * sc, vh = v.extent.height * sc
+            let placed = v.transformed(by: CGAffineTransform(scaleX: sc, y: sc))
+                .transformed(by: CGAffineTransform(translationX: innerR.midX - vw / 2, y: innerR.midY - vh / 2))
+            let masked = placed.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: CIImage.empty(), kCIInputMaskImageKey: mask])
+            let img = overlay.composited(over: masked.composited(over: body))
+            ci.render(img, to: out, bounds: CGRect(origin: .zero, size: outSize), colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            adaptor.append(out, withPresentationTime: CMTime(seconds: CACurrentMediaTime() - t0, preferredTimescale: 600))
         }
     }
 
     func stop(_ done: @escaping (URL?) -> Void) {
+        startedAt = nil
         q.async { [self] in
             pendingStart = false
             guard let writer, let input else { DispatchQueue.main.async { done(nil) }; return }
@@ -442,7 +596,7 @@ final class MirrorWindow: NSObject, NSWindowDelegate {
         view.autoresizingMask = [.width, .height]
         window.contentView = view
         view.onResize = { [weak self] l in self?.longSide = l }
-        window.contentAspectRatio = sz
+        applySize(animate: false)
         window.center()
     }
 
@@ -483,8 +637,7 @@ final class MirrorWindow: NSObject, NSWindowDelegate {
         view.style = style
         let o = Geo.outer(for: videoSize, style: style)
         let s = longSide / max(o.width, o.height)
-        let target = NSSize(width: (o.width * s).rounded(), height: (o.height * s).rounded())
-        window.contentAspectRatio = o
+        let target = NSSize(width: (o.width * s).rounded(), height: (o.height * s).rounded() + BezelView.header)
         var f = window.frame
         let c = NSPoint(x: f.midX, y: f.midY)
         f.size = target
@@ -513,6 +666,7 @@ struct DeviceItem {
     var available: Bool
 }
 
+#if !MAS
 // MARK: - C callbacks
 private func ctxApp(_ c: UnsafeMutableRawPointer?) -> App { Unmanaged<App>.fromOpaque(c!).takeUnretainedValue() }
 private let cVideo: bz_video_cb = { ctx, data, len, _ in
@@ -527,6 +681,8 @@ private let cEvent: bz_event_cb = { ctx, e, a, b, t in
     let s = t.map { String(cString: $0) } ?? ""
     ctxApp(ctx).airEvent(Int(e), Int(a), Int(b), s)
 }
+
+#endif
 
 // MARK: - Welcome window UI pieces
 final class Card: NSView {
@@ -620,7 +776,13 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
         if u.host == "activate", let k = u.queryItems?.first(where: { $0.name == "key" })?.value { LicenseWindow.shared.show(prefill: k) }
         else { LicenseWindow.shared.show() }
     }
-    @objc func openLicense() { LicenseWindow.shared.show() }
+    @objc func openLicense() {
+        #if MAS
+        PaywallWindow.shared.show()
+        #else
+        LicenseWindow.shared.show()
+        #endif
+    }
     @objc func buyPro() { NSWorkspace.shared.open(License.pricingURL) }
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -633,6 +795,13 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
         buildMenu()
         buildWelcome()
         decoder.onFrame = { [weak self] pb in self?.mirror.push(pb) }
+        mirror.view.onShot = { [weak self] in self?.screenshot() }
+        mirror.view.onRecord = { [weak self] in self?.toggleRecord() }
+        mirror.view.onClose = { [weak self] in
+            guard let self else { return }
+            if self.mirror.recorder.isRecording { self.toggleRecord() }
+            self.mirror.window.orderOut(nil)
+        }
 
         session.sessionPreset = .high
         dataOut.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
@@ -640,7 +809,11 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
         dataOut.setSampleBufferDelegate(self, queue: capQ)
         if session.canAddOutput(dataOut) { session.addOutput(dataOut) }
 
+        #if MAS
+        Store.shared.start()
+        #else
         startAirPlay()
+        #endif
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(refreshDevices), name: AVCaptureDevice.wasConnectedNotification, object: nil)
         nc.addObserver(self, selector: #selector(refreshDevices), name: AVCaptureDevice.wasDisconnectedNotification, object: nil)
@@ -648,9 +821,35 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
         refreshDevices()
         welcome.center(); welcome.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        if ProcessInfo.processInfo.environment["VM_SNAPSHOT_WINDOW"] == "Vitrin Mirror Pro" { openLicense() }
+        if let demo = ProcessInfo.processInfo.environment["VM_DEMO_IMAGE"], let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: demo) as CFURL, nil),
+           let img = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+            var pb: CVPixelBuffer?
+            CVPixelBufferCreate(nil, img.width, img.height, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]] as CFDictionary, &pb)
+            if let pb {
+                CVPixelBufferLockBaseAddress(pb, [])
+                let c = CGContext(data: CVPixelBufferGetBaseAddress(pb), width: img.width, height: img.height, bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(pb),
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+                c?.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
+                CVPixelBufferUnlockBaseAddress(pb, [])
+                mirror.title = "iPhone"; mirror.present(); mirror.push(pb)
+                if let secs = Double(ProcessInfo.processInfo.environment["VM_DEMO_RECORD"] ?? "") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        self.screenshot(); self.toggleRecord()
+                        var n = 0
+                        Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { t in
+                            self.mirror.push(pb); n += 1
+                            if Double(n) > secs * 30 { t.invalidate(); self.toggleRecord() }
+                        }
+                    }
+                }
+            }
+        }
         if let out = ProcessInfo.processInfo.environment["VM_SNAPSHOT"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                guard let v = self.welcome.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { exit(1) }
+                var target = self.welcome!
+                if let t = ProcessInfo.processInfo.environment["VM_SNAPSHOT_WINDOW"], let w = NSApp.windows.first(where: { $0.title == t }) { target = w }
+                guard let v = target.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { exit(1) }
                 v.cacheDisplay(in: v.bounds, to: rep)
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
                 exit(0)
@@ -658,7 +857,11 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
         }
     }
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows f: Bool) -> Bool { if !f { showWelcome() }; return true }
-    func applicationWillTerminate(_ n: Notification) { bz_airplay_stop() }
+    func applicationWillTerminate(_ n: Notification) {
+        #if !MAS
+        bz_airplay_stop()
+        #endif
+    }
 
     // MARK: AirPlay
     func startAirPlay() {
@@ -673,8 +876,12 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("VitrinMirror")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let key = dir.appendingPathComponent("airplay.pem").path
+        #if MAS
+        let r: Int32 = -100; _ = key; _ = mac
+        #else
         let ctx = Unmanaged.passUnretained(self).toOpaque()
         let r = bz_airplay_start(receiverName, mac, key, 1920, 1920, 60, ctx, cVideo, cAudio, cEvent)
+        #endif
         airReady = r == 0
         defer { rebuildDeviceList() }
         if r != 0 { airError = "AirPlay error \(r)" }
@@ -772,6 +979,14 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
     }
 
     // MARK: Welcome window (own design: teal header + two connection cards)
+    static var waitText: String {
+        #if MAS
+        return "Waiting for iPhone…\n\nConnect your iPhone with a cable,\nunlock it and tap “Trust”."
+        #else
+        let n = UserDefaults.standard.string(forKey: "receiverName") ?? "Vitrin Mirror"
+        return "Waiting for iPhone…\n\nOn your iPhone: Control Center ›\nScreen Mirroring › \(n)\n\nor connect it with a cable."
+        #endif
+    }
     static let teal = NSColor(srgbRed: 0.04, green: 0.72, blue: 0.70, alpha: 1)
     var wirelessPill: Pill!
     var cablePill: Pill!
@@ -805,7 +1020,13 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
         title.font = .systemFont(ofSize: 30, weight: .heavy); title.textColor = .white
         title.frame = NSRect(x: 138, y: 70, width: 400, height: 38)
         header.addSubview(title)
-        let sub = NSTextField(labelWithString: "Your iPhone, live on your Mac — wireless or with a cable.")
+        let sub = NSTextField(labelWithString: {
+            #if MAS
+            return "Your iPhone, live on your Mac — in a beautiful device frame."
+            #else
+            return "Your iPhone, live on your Mac — wireless or with a cable."
+            #endif
+        }())
         sub.font = .systemFont(ofSize: 14, weight: .medium); sub.textColor = NSColor(white: 1, alpha: 0.85)
         sub.frame = NSRect(x: 140, y: 46, width: 520, height: 20)
         header.addSubview(sub)
@@ -822,10 +1043,16 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
 
         // cards
         let cw: CGFloat = (W - 36 * 2 - 20) / 2, ch: CGFloat = 212, cy: CGFloat = 86
+        #if MAS
+        let wireless = Card(frame: NSRect(x: 36, y: cy, width: cw, height: ch), symbol: "photo.on.rectangle", title: "Screenshots")
+        wireless.onClick = { [weak self] in self?.frameScreenshot() }
+        let steps = ["Take screenshots on your iPhone or iPad", "Copy them to this Mac", "Click here to put them in a frame"]
+        #else
         let wireless = Card(frame: NSRect(x: 36, y: cy, width: cw, height: ch), symbol: "dot.radiowaves.left.and.right", title: "Wireless")
         wireless.onClick = { [weak self] in guard let self else { return }; if self.airMirroring { self.mirror.present() } else { self.showAirPlayHelp() } }
-        root.addSubview(wireless)
         let steps = ["Same Wi-Fi on iPhone and Mac", "Control Center › Screen Mirroring", "Choose “\(receiverName)”"]
+        #endif
+        root.addSubview(wireless)
         for (i, s) in steps.enumerated() {
             let num = NSTextField(labelWithString: "\(i + 1)")
             num.font = .systemFont(ofSize: 11, weight: .bold); num.textColor = .white; num.alignment = .center
@@ -868,14 +1095,17 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
 
     let planBadge = NSButton(title: "", target: nil, action: nil)
     func updatePlanBadge() {
-        let pro = License.shared.isPro
-        planBadge.title = pro ? "★  " + License.shared.planLabel : "Free · Upgrade to Pro"
+        let L = License.shared, pro = L.hasLicense
+        planBadge.title = pro ? "★  " + L.planLabel : (L.inTrial ? "Trial · \(L.trialDaysLeft) days left · Buy" : "Free · Upgrade to Pro")
         planBadge.contentTintColor = pro ? .systemGreen : nil
         planBadge.bezelColor = pro ? nil : NSColor.white
     }
 
     func rebuildDeviceList() {
         guard welcome != nil, wirelessPill != nil else { return }
+        #if MAS
+        wirelessPill.set("PNG with transparent background", color: Self.teal)
+        #else
         if let c = airClient {
             wirelessPill.set(airMirroring ? "Mirroring · \(c)" : "Connecting · \(c)", color: .systemGreen)
         } else if airReady {
@@ -883,6 +1113,7 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
         } else {
             wirelessPill.set(airError ?? "Not available", color: .systemGray)
         }
+        #endif
         cableList.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let devs = wiredDevices()
         cableHint.isHidden = !devs.isEmpty
@@ -909,7 +1140,7 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
         if let d = wiredDevices().first { startWired(d); return }
         if airMirroring { mirror.present(); return }
         mirror.title = "iPhone"
-        mirror.noVideo("Waiting for iPhone…\n\nOn your iPhone: Control Center ›\nScreen Mirroring › \(receiverName)\n\nor connect it with a cable.")
+        mirror.noVideo(Self.waitText)
         mirror.present()
     }
     func showAirPlayHelp() {
@@ -927,7 +1158,11 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
         for u in p.urls {
             guard let src = CGImageSourceCreateWithURL(u as CFURL, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil),
                   let f = Geo.framed(img, style: mirror.style == .none ? .black : mirror.style) else { continue }
+            #if MAS
+            let out = Out.dir(movies: false).appendingPathComponent(u.deletingPathExtension().lastPathComponent + " framed.png")
+            #else
             let out = u.deletingPathExtension().appendingPathExtension("framed.png")
+            #endif
             if write(f, to: out) { outs.append(out) }
         }
         if !outs.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(outs) }
@@ -940,14 +1175,17 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
     @objc func screenshot() {
         guard let img = mirror.lastImage(), let f = Geo.framed(img, style: mirror.style) else { NSSound.beep(); return }
         let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-        let u = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0].appendingPathComponent("Vitrin Mirror Screenshot \(df.string(from: Date())).png")
+        let u = Out.dir(movies: false).appendingPathComponent("Vitrin Mirror Screenshot \(df.string(from: Date())).png")
         write(f, to: u)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.writeObjects([NSImage(cgImage: f, size: .zero)])
         NSSound(named: "Grab")?.play()
     }
+    var recTimer: Timer?
     @objc func toggleRecord() {
         if mirror.recorder.isRecording || recordItem.title == "Stop Recording" {
+            recTimer?.invalidate(); recTimer = nil
+            mirror.view.setRecording(false)
             mirror.recorder.stop { u in
                 self.recordItem.title = "Start Recording"
                 if let u { NSWorkspace.shared.activateFileViewerSelecting([u]) }
@@ -955,8 +1193,14 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
             return
         }
         guard mirror.view.hasVideo else { NSSound.beep(); return }
+        mirror.recorder.style = mirror.style
         mirror.recorder.start()
         recordItem.title = "Stop Recording"
+        mirror.view.setRecording(true)
+        recTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            guard let self, let t = self.mirror.recorder.startedAt else { return }
+            self.mirror.view.setRecording(true, elapsed: Date().timeIntervalSince(t))
+        }
     }
     @objc func toggleTop(_ s: NSMenuItem) {
         s.state = s.state == .on ? .off : .on
@@ -982,7 +1226,10 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
         let n = tf.stringValue.trimmingCharacters(in: .whitespaces)
         guard !n.isEmpty, n != receiverName else { return }
         UserDefaults.standard.set(n, forKey: "receiverName")
-        bz_airplay_stop(); startAirPlay(); rebuildDeviceList()
+        #if !MAS
+        bz_airplay_stop(); startAirPlay()
+        #endif
+        rebuildDeviceList()
     }
     func alert(_ t: String, _ m: String) {
         let a = NSAlert(); a.messageText = t; a.informativeText = m; a.runModal()
@@ -995,9 +1242,13 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
         am.addItem(withTitle: "About Vitrin Mirror", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         am.addItem(.separator())
         let lic = NSMenuItem(title: "Vitrin Mirror Pro…", action: #selector(openLicense), keyEquivalent: "l"); lic.target = self; am.addItem(lic)
+        #if !MAS
         let buy = NSMenuItem(title: "Buy Pro…", action: #selector(buyPro), keyEquivalent: ""); buy.target = self; am.addItem(buy)
+        #endif
         am.addItem(.separator())
+        #if !MAS
         let rn = NSMenuItem(title: "Wireless Name…", action: #selector(renameReceiver), keyEquivalent: ""); rn.target = self; am.addItem(rn)
+        #endif
         am.addItem(.separator())
         am.addItem(withTitle: "Hide Vitrin Mirror", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         am.addItem(withTitle: "Quit Vitrin Mirror", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -1070,6 +1321,16 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
 
 final class FlippedView: NSView { override var isFlipped: Bool { true } }
 
+if let i = CommandLine.arguments.firstIndex(of: "--frame"), i + 2 < CommandLine.arguments.count {
+    // --frame <in.png> <out.png> [Black|Silver|Titanium]
+    let a = CommandLine.arguments
+    let st = FrameStyle(rawValue: i + 3 < a.count ? a[i + 3] : "Black") ?? .black
+    if let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: a[i + 1]) as CFURL, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil),
+       let f = Geo.framed(img, style: st), let d = CGImageDestinationCreateWithURL(URL(fileURLWithPath: a[i + 2]) as CFURL, UTType.png.identifier as CFString, 1, nil) {
+        CGImageDestinationAddImage(d, f, nil); CGImageDestinationFinalize(d)
+    }
+    exit(0)
+}
 if let i = CommandLine.arguments.firstIndex(of: "--export-icon"), i + 1 < CommandLine.arguments.count {
     let img = App.makeIcon(1024)
     var r = NSRect(x: 0, y: 0, width: 1024, height: 1024)
