@@ -840,6 +840,7 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
         welcome.center(); welcome.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         if ProcessInfo.processInfo.environment["VM_SNAPSHOT_WINDOW"] == "Vitrin Mirror Pro" { openLicense() }
+        if ProcessInfo.processInfo.environment["VM_CONGRATS"] != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { Congrats.show(on: NSApp.windows.first { $0.title == "Vitrin Mirror Pro" }) } }
         if let demo = ProcessInfo.processInfo.environment["VM_DEMO_IMAGE"], let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: demo) as CFURL, nil),
            let img = CGImageSourceCreateImageAtIndex(src, 0, nil) {
             var pb: CVPixelBuffer?

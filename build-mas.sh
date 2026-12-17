@@ -4,7 +4,7 @@
 #   bash build-mas.sh upload   -> also upload the pkg to App Store Connect
 set -e
 cd "$(dirname "$0")"
-VER=1.3
+VER=1.4
 BUILD=$(date +%Y%m%d%H%M)
 NAME="Vitrin Mirror"
 BID=com.vitrinnetwork.vitrinmirror

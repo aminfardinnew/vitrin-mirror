@@ -205,6 +205,20 @@ final class License {
     }
 }
 
+// MARK: - Congratulations popup after activating / buying Pro
+enum Congrats {
+    /// shows a "you are Pro now" popup on `win`; the button closes it (and `win`) and returns to the app
+    static func show(on win: NSWindow?) {
+        let a = NSAlert()
+        a.icon = App.makeIcon(256)
+        a.messageText = "Congratulations! Welcome to Vitrin Mirror Pro"
+        a.informativeText = "\(License.shared.planLabel) is now active on this Mac.\n\nUnlimited mirroring, no time limit and no Vitrin Mirror mark in your screenshots and recordings. Enjoy!"
+        a.addButton(withTitle: "Start Using Vitrin Mirror")
+        let back = { win?.close(); (NSApp.delegate as? App)?.showWelcome() }
+        if let win, win.isVisible { a.beginSheetModal(for: win) { _ in back() } } else { a.runModal(); back() }
+    }
+}
+
 // MARK: - Watermark (free version)
 enum Watermark {
     static let text = "Vitrin Mirror · Free"
@@ -253,6 +267,7 @@ final class LicenseWindow: NSObject {
     private let status = NSTextField(labelWithString: "")
     private let planLabel = NSTextField(labelWithString: "")
     private let button = NSButton()
+    private let buy = NSButton()
 
     func show(prefill: String? = nil) {
         if win == nil { build() }
@@ -278,7 +293,7 @@ final class LicenseWindow: NSObject {
         status.font = .systemFont(ofSize: 12); status.lineBreakMode = .byWordWrapping
         button.bezelStyle = .rounded; button.controlSize = .large; button.bezelColor = App.teal
         button.frame = NSRect(x: 296, y: 22, width: 140, height: 34); button.target = self; button.keyEquivalent = "\r"
-        let buy = NSButton(title: "Buy Pro…", target: self, action: #selector(buyPro))
+        buy.title = "Buy Pro…"; buy.target = self; buy.action = #selector(buyPro)
         buy.bezelStyle = .rounded; buy.controlSize = .large
         buy.frame = NSRect(x: 24, y: 22, width: 120, height: 34)
         for x in [icon, t, planLabel, field, status, button, buy] as [NSView] { v.addSubview(x) }
@@ -297,6 +312,7 @@ final class LicenseWindow: NSObject {
             field.stringValue = L.key ?? ""; field.isEditable = false
             button.title = "Deactivate"; button.action = #selector(deactivate)
             status.stringValue = "Thank you! All Pro features are unlocked on this Mac."; status.textColor = .systemGreen
+            buy.isHidden = true
         } else {
             planLabel.stringValue = L.locked
                 ? "Your \(Int(License.freeMinutes)) free minutes are used up. Mirroring is locked until you get Vitrin Mirror Pro."
@@ -305,6 +321,7 @@ final class LicenseWindow: NSObject {
             field.isEditable = true
             button.title = "Activate"; button.action = #selector(activate)
             if status.textColor == .systemGreen { status.stringValue = "" }
+            buy.isHidden = false
         }
     }
 
@@ -315,7 +332,7 @@ final class LicenseWindow: NSObject {
         License.shared.activate(k) { [weak self] err in
             guard let self else { return }
             self.button.isEnabled = true
-            if let err { self.status.stringValue = err; self.status.textColor = .systemRed } else { self.refresh() }
+            if let err { self.status.stringValue = err; self.status.textColor = .systemRed } else { self.refresh(); Congrats.show(on: self.win) }
         }
     }
     @objc private func deactivate() {

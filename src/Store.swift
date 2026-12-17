@@ -145,7 +145,14 @@ final class PaywallWindow: NSObject {
 
     private func purchase(_ p: Product) {
         status.stringValue = "…"; status.textColor = .secondaryLabelColor
-        Task { let e = await Store.shared.buy(p); await MainActor.run { self.status.stringValue = e ?? ""; self.status.textColor = .systemRed } }
+        let wasPro = Store.shared.isPro
+        Task {
+            let e = await Store.shared.buy(p)
+            await MainActor.run {
+                self.status.stringValue = e ?? ""; self.status.textColor = .systemRed
+                if e == nil && !wasPro && Store.shared.isPro { Congrats.show(on: self.win) }   // bought (not cancelled)
+            }
+        }
     }
     @objc private func restore() {
         status.stringValue = "Restoring…"; status.textColor = .secondaryLabelColor
