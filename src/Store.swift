@@ -113,7 +113,7 @@ final class PaywallWindow: NSObject {
             stack.addArrangedSubview(m)
             return
         }
-        head.stringValue = "No watermark and no \(Int(License.freeSessionMinutes))-minute session limit.\nAll features, all future updates."
+        head.stringValue = (License.shared.locked ? "Your \(Int(License.freeMinutes)) free minutes are used up.\n" : "") + "Unlimited mirroring, no Vitrin Mirror mark in the picture.\nAll features, all future updates."
         if S.products.isEmpty, ProcessInfo.processInfo.environment["VM_PAYWALL_DEMO"] != nil {
             for (t, y) in [("Pro Monthly — 7 days free, then $4.99 / month", false), ("Pro Yearly — 7 days free, then $19.99 / year", true), ("Pro Lifetime — $49.99 once", false)] {
                 let b = NSButton(title: t, target: nil, action: nil); b.bezelStyle = .rounded; b.controlSize = .large

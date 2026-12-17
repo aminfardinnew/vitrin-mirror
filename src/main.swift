@@ -107,6 +107,7 @@ enum Geo {
     }
     static func brandHeight(screen ir: CGRect) -> CGFloat { max(12, min(ir.width, ir.height) * 0.05) }
     static func drawBrand(_ c: CGContext, _ r: CGRect, _ s: FrameStyle) {
+        guard License.shared.showsBrand else { return } // buyers get clean output
         let ir = s == .none ? r : inner(r, s)
         guard let b = brandImage(h: brandHeight(screen: ir)) else { return }
         c.draw(b, in: brandRect(screen: ir, image: b))
@@ -160,6 +161,7 @@ final class BezelView: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        NotificationCenter.default.addObserver(forName: License.changed, object: nil, queue: .main) { [weak self] _ in self?.needsLayout = true }
         wantsLayer = true
         layer?.backgroundColor = .clear
         screenHost.wantsLayer = true
@@ -232,7 +234,7 @@ final class BezelView: NSView {
             let br = Geo.brandRect(screen: CGRect(origin: .zero, size: CGSize(width: ir.width * sc, height: ir.height * sc)), image: b)
             brand.frame = CGRect(x: br.minX / sc, y: br.minY / sc, width: br.width / sc, height: br.height / sc)
         }
-        brand.isHidden = !hasVideo
+        brand.isHidden = !hasVideo || !License.shared.showsBrand
         CATransaction.commit()
         label.frame = NSRect(x: 16, y: devRect.midY - 60, width: bounds.width - 32, height: 120)
     }
@@ -596,6 +598,10 @@ final class MirrorWindow: NSObject, NSWindowDelegate {
         view.autoresizingMask = [.width, .height]
         window.contentView = view
         view.onResize = { [weak self] l in self?.longSide = l }
+        // bought Pro while locked → video comes back right away
+        licObs = NotificationCenter.default.addObserver(forName: License.changed, object: nil, queue: .main) { [weak self] _ in
+            if License.shared.hasLicense { self?.limitHit = false }
+        }
         applySize(animate: false)
         window.center()
     }
@@ -603,20 +609,25 @@ final class MirrorWindow: NSObject, NSWindowDelegate {
     func present() { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
 
     /// call from any thread
-    private var sessionStart: CFTimeInterval = 0
+    private var lastPush: CFTimeInterval = 0
     private var limitHit = false
+    /// main thread: the free minutes ran out (App stops recording and shows the Pro window)
+    var onLocked: (() -> Void)?
+    private var licObs: NSObjectProtocol?
 
     func push(_ pb: CVPixelBuffer) {
         let now = CACurrentMediaTime()
-        if sessionStart == 0 { sessionStart = now }
-        if !License.shared.isPro {
+        let L = License.shared
+        if !L.hasLicense {
             if limitHit { return }
-            if now - sessionStart > License.freeSessionMinutes * 60 {
+            if L.locked {
                 limitHit = true
-                noVideo("Free session limit reached (\(Int(License.freeSessionMinutes)) minutes).\n\nReconnect to continue, or get\nVitrin Mirror Pro for unlimited mirroring.", keepSession: true)
+                noVideo("Your \(Int(License.freeMinutes)) free minutes are used up.\n\nGet Vitrin Mirror Pro\nfor unlimited mirroring.", keepSession: true)
+                DispatchQueue.main.async { [self] in onLocked?() }
                 return
             }
-            Watermark.stamp(pb)   // free: watermark on screen, screenshots and recordings
+            if lastPush > 0 { let d = now - lastPush; if d > 0 && d < 2 { L.addFreeUse(d) } }
+            lastPush = now
         }
         lock.lock(); last = pb; lock.unlock()
         recorder.append(pb)
@@ -629,7 +640,8 @@ final class MirrorWindow: NSObject, NSWindowDelegate {
     }
 
     func noVideo(_ msg: String, keepSession: Bool = false) {
-        if !keepSession { sessionStart = 0; limitHit = false }
+        lastPush = 0
+        if !keepSession { limitHit = false }
         DispatchQueue.main.async { [self] in view.hasVideo = false; view.setMessage(msg) }
     }
 
@@ -796,6 +808,12 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
         buildWelcome()
         decoder.onFrame = { [weak self] pb in self?.mirror.push(pb) }
         mirror.view.onShot = { [weak self] in self?.screenshot() }
+        mirror.onLocked = { [weak self] in
+            guard let self else { return }
+            if self.mirror.recorder.isRecording { self.toggleRecord() }
+            NotificationCenter.default.post(name: License.changed, object: nil)
+            self.openLicense()
+        }
         mirror.view.onRecord = { [weak self] in self?.toggleRecord() }
         mirror.view.onClose = { [weak self] in
             guard let self else { return }
@@ -846,7 +864,7 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
             }
         }
         if let out = ProcessInfo.processInfo.environment["VM_SNAPSHOT"] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + (Double(ProcessInfo.processInfo.environment["VM_SNAPSHOT_DELAY"] ?? "") ?? 1.5)) {
                 var target = self.welcome!
                 if let t = ProcessInfo.processInfo.environment["VM_SNAPSHOT_WINDOW"], let w = NSApp.windows.first(where: { $0.title == t }) { target = w }
                 guard let v = target.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { exit(1) }
@@ -1096,7 +1114,7 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
     let planBadge = NSButton(title: "", target: nil, action: nil)
     func updatePlanBadge() {
         let L = License.shared, pro = L.hasLicense
-        planBadge.title = pro ? "★  " + L.planLabel : (L.inTrial ? "Trial · \(L.trialDaysLeft) days left · Buy" : "Free · Upgrade to Pro")
+        planBadge.title = pro ? "★  " + L.planLabel : (L.locked ? "Locked · Buy Pro" : "Free · \(L.freeLeftText) left · Buy")
         planBadge.contentTintColor = pro ? .systemGreen : nil
         planBadge.bezelColor = pro ? nil : NSColor.white
     }
@@ -1340,6 +1358,24 @@ if let i = CommandLine.arguments.firstIndex(of: "--export-icon"), i + 1 < Comman
     }
     exit(0)
 }
+#if !MAS
+if let i = CommandLine.arguments.firstIndex(of: "--license-test"), i + 1 < CommandLine.arguments.count {
+    // --license-test <KEY>: activate → validate → deactivate against the live server (real code path)
+    let L = License.shared
+    L.activate(CommandLine.arguments[i + 1]) { err in
+        print("activate:", err ?? "OK", "| hasLicense:", L.hasLicense, "| plan:", L.planLabel)
+        L.revalidate()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+            print("after validate | hasLicense:", L.hasLicense, "| plan:", L.planLabel, "| showsBrand:", L.showsBrand)
+            if let o = ProcessInfo.processInfo.environment["VM_FRAME_OUT"], let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: "/tmp/ph1.png") as CFURL, nil),
+               let img = CGImageSourceCreateImageAtIndex(src, 0, nil), let f = Geo.framed(img, style: .black),
+               let d = CGImageDestinationCreateWithURL(URL(fileURLWithPath: o) as CFURL, UTType.png.identifier as CFString, 1, nil) { CGImageDestinationAddImage(d, f, nil); CGImageDestinationFinalize(d) }
+            L.deactivate { print("after deactivate | hasLicense:", L.hasLicense); exit(0) }
+        }
+    }
+    RunLoop.main.run()
+}
+#endif
 let app = NSApplication.shared
 let delegate = App()
 app.delegate = delegate

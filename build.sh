@@ -4,7 +4,7 @@
 #   bash build.sh release    -> also make + notarize + staple dist/VitrinMirror-<ver>.dmg
 set -e
 cd "$(dirname "$0")"
-VER=1.2
+VER=1.3
 NAME="Vitrin Mirror"
 D=deps
 A="$NAME.app"

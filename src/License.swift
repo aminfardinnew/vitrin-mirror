@@ -8,46 +8,51 @@ import Security
 /// token = base64(payload JSON) "." base64(Ed25519 signature over payload bytes)
 final class License {
     static let shared = License()
-    static let api = URL(string: "https://vitrinmirror.com/api/")!
-    static let pricingURL = URL(string: "https://vitrinmirror.com/pricing")!
+    // temp host keeps answering after the domain goes live (vitrinmirror.com then 301s here-from)
+    static let api = URL(string: "https://vitrinmirror.vitrinnetwork.com/api/")!
+    static let pricingURL = URL(string: "https://vitrinmirror.vitrinnetwork.com/pricing")!
     /// Ed25519 public key (base64, raw 32 bytes) of the license server
-    static let publicKeyB64 = "REPLACE_WITH_SERVER_PUBLIC_KEY"
+    static let publicKeyB64 = "o1jgqrCS86ZJgFfxFTGEkCKVvqqKHuclhuh1JuDtF5A="
     static let offlineGraceDays: Double = 14
-    static let freeSessionMinutes: Double = 10
     static let changed = Notification.Name("VMLicenseChanged")
-    static let trialDays: Double = 7
+    /// before buying: this many minutes of live mirroring in total, then the mirror locks until Pro is bought
+    static let freeMinutes: Double = 5
 
-    // MARK: free trial (website edition): full Pro for 7 days from the first launch
+    // MARK: free minutes (both editions), kept in the Keychain so reinstalling does not reset them
     private static let kcService = "com.vitrinnetwork.mirror.trial"
-    private static func kcRead() -> Date? {
-        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: kcService, kSecAttrAccount as String: "start",
+    private static func kcRead(_ acct: String) -> Double? {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: kcService, kSecAttrAccount as String: acct,
                                 kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
         var out: AnyObject?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data, let s = String(data: d, encoding: .utf8), let t = Double(s) else { return nil }
-        return Date(timeIntervalSince1970: t)
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data, let s = String(data: d, encoding: .utf8) else { return nil }
+        return Double(s)
     }
-    private static func kcWrite(_ d: Date) {
-        let data = Data(String(d.timeIntervalSince1970).utf8)
-        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: kcService, kSecAttrAccount as String: "start", kSecValueData as String: data]
-        SecItemAdd(q as CFDictionary, nil)
+    private static func kcWrite(_ acct: String, _ v: Double) {
+        let data = Data(String(v).utf8)
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: kcService, kSecAttrAccount as String: acct]
+        if SecItemUpdate(q as CFDictionary, [kSecValueData as String: data] as CFDictionary) == errSecItemNotFound {
+            var a = q; a[kSecValueData as String] = data; SecItemAdd(a as CFDictionary, nil)
+        }
     }
-    lazy var trialStart: Date = {
-        let ud = UserDefaults.standard
-        let a = Self.kcRead(), b = ud.object(forKey: "trialStart") as? Date
-        let d = [a, b].compactMap { $0 }.min() ?? Date()
-        if a == nil { Self.kcWrite(d) }
-        ud.set(d, forKey: "trialStart")
-        return d
-    }()
-    var trialEnds: Date { trialStart.addingTimeInterval(Self.trialDays * 86400) }
-    var inTrial: Bool {
-        #if MAS
-        return false
-        #else
-        return !hasLicense && Date() < trialEnds
-        #endif
+    private let useLock = NSLock()
+    private var usedSec: Double = max(License.kcRead("used") ?? 0, UserDefaults.standard.double(forKey: "freeUsedSec"))
+    private var savedSec: Double = -1
+    /// seconds of free mirroring already used
+    var freeUsed: Double { useLock.lock(); defer { useLock.unlock() }; return usedSec }
+    var freeLeft: Double { max(0, Self.freeMinutes * 60 - freeUsed) }
+    /// true = no Pro and the free minutes are used up → mirroring is locked
+    var locked: Bool { !hasLicense && freeLeft <= 0 }
+    /// called from the video thread while a free user mirrors
+    func addFreeUse(_ sec: Double) {
+        useLock.lock(); usedSec += sec; let v = usedSec; let save = v - savedSec >= 5 || v >= Self.freeMinutes * 60; if save { savedSec = v }; useLock.unlock()
+        if save {
+            DispatchQueue.global(qos: .utility).async { UserDefaults.standard.set(v, forKey: "freeUsedSec"); Self.kcWrite("used", v) }
+            DispatchQueue.main.async { NotificationCenter.default.post(name: Self.changed, object: nil) } // badge countdown
+        }
     }
-    var trialDaysLeft: Int { max(0, Int(ceil(trialEnds.timeIntervalSinceNow / 86400))) }
+    var freeLeftText: String {
+        let s = Int(freeLeft.rounded(.up)); return s <= 0 ? "0:00" : String(format: "%d:%02d", s / 60, s % 60)
+    }
 
     struct Info: Codable { let key: String; let device_id: String; let plan: String; let expires_at: String?; let issued_at: String }
 
@@ -70,10 +75,12 @@ final class License {
         #if MAS
         return Store.shared.isPro
         #else
-        return hasLicense || inTrial
+        return hasLicense
         #endif
     }
-    /// a real, valid paid/gift license (not the trial)
+    /// the "Vitrin Mirror" mark inside the picture: shown before buying, removed once Pro is bought (or a gift key is active)
+    var showsBrand: Bool { !hasLicense }
+    /// a real, valid paid/gift license 
     var hasLicense: Bool {
         #if MAS
         return Store.shared.isPro
@@ -89,7 +96,7 @@ final class License {
         #if MAS
         return Store.shared.isPro ? "Pro" : "Free"
         #else
-        if inTrial { return "Free Trial · \(trialDaysLeft) day\(trialDaysLeft == 1 ? "" : "s") left" }
+        if !hasLicense { return locked ? "Free minutes used up" : "Free · \(freeLeftText) min left" }
         guard hasLicense, let info else { return "Free" }
         switch info.plan {
         case "monthly": return "Pro · Monthly"
@@ -156,6 +163,8 @@ final class License {
         case "invalid_key": return "This license key is not valid."
         case "revoked": return "This license key was revoked."
         case "expired": return "This license has expired."
+        case "rate_limited": return "Too many attempts. Please wait a minute and try again."
+        case "not_activated": return "This Mac is not activated for this key."
         case "device_limit": return "This key is already used on the maximum number of Macs. Deactivate one first."
         default: return "Could not verify the license (\(e ?? "unknown error"))."
         }
@@ -178,7 +187,7 @@ final class License {
         call("validate", ["key": k, "device_id": deviceID]) { r in
             guard case .success(let j) = r else { return } // offline: keep grace period
             if j["ok"] as? Bool == true { _ = self.apply(j, key: k) }
-            else if let e = j["error"] as? String, ["invalid_key", "revoked", "expired"].contains(e) {
+            else if let e = j["error"] as? String, ["invalid_key", "revoked", "expired", "not_activated"].contains(e) {
                 self.ud.removeObject(forKey: "licenseToken"); self.info = nil
                 NotificationCenter.default.post(name: Self.changed, object: nil)
             }
@@ -261,7 +270,7 @@ final class LicenseWindow: NSObject {
         let t = NSTextField(labelWithString: "Vitrin Mirror Pro"); t.font = .systemFont(ofSize: 20, weight: .bold)
         t.frame = NSRect(x: 104, y: 194, width: 330, height: 26)
         planLabel.font = .systemFont(ofSize: 13); planLabel.textColor = .secondaryLabelColor
-        planLabel.frame = NSRect(x: 104, y: 170, width: 330, height: 20)
+        planLabel.frame = NSRect(x: 104, y: 148, width: 330, height: 42); planLabel.maximumNumberOfLines = 3; planLabel.lineBreakMode = .byWordWrapping; planLabel.cell?.wraps = true
         field.placeholderString = "VM-XXXX-XXXX-XXXX-XXXX"
         field.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
         field.frame = NSRect(x: 24, y: 116, width: 412, height: 28)
@@ -289,9 +298,9 @@ final class LicenseWindow: NSObject {
             button.title = "Deactivate"; button.action = #selector(deactivate)
             status.stringValue = "Thank you! All Pro features are unlocked on this Mac."; status.textColor = .systemGreen
         } else {
-            planLabel.stringValue = L.inTrial
-                ? "Free trial: all Pro features for \(L.trialDaysLeft) more day\(L.trialDaysLeft == 1 ? "" : "s"). Then watermark and \(Int(License.freeSessionMinutes))-minute sessions."
-                : "Trial ended. Free: watermark and \(Int(License.freeSessionMinutes))-minute sessions. Pro removes both."
+            planLabel.stringValue = L.locked
+                ? "Your \(Int(License.freeMinutes)) free minutes are used up. Mirroring is locked until you get Vitrin Mirror Pro."
+                : "Try free: \(L.freeLeftText) of \(Int(License.freeMinutes)):00 minutes of mirroring left. Then Vitrin Mirror Pro is needed."
             planLabel.maximumNumberOfLines = 2
             field.isEditable = true
             button.title = "Activate"; button.action = #selector(activate)

@@ -11,6 +11,6 @@ for A in arm64 x86_64; do
   O=$([ $A = arm64 ] && echo ossl || echo ossl-x86)
   [ -f $O/lib/libcrypto.a ] && continue
   mkdir -p src-$A && tar xzf openssl.tgz -C src-$A --strip-components 1
-  (cd src-$A && ./Configure $T no-shared no-tests no-docs no-apps -mmacosx-version-min=14.0 --prefix="$PWD/../$O" && make -j8 build_libs && make install_dev)
+  (cd src-$A && export MACOSX_DEPLOYMENT_TARGET=14.0 && ./Configure $T no-shared no-tests no-docs no-apps -mmacosx-version-min=14.0 --prefix="$PWD/../$O" && make -j8 build_libs && make install_dev)
 done
 cd .. && bash build-deps-universal.sh
