@@ -145,17 +145,43 @@ final class BezelView: NSView {
     let brand = CALayer()
     private(set) var recBtn: NSButton!
     let recLabel = NSTextField(labelWithString: "")
-    var onClose: (() -> Void)?, onShot: (() -> Void)?, onRecord: (() -> Void)?
+    var onClose: (() -> Void)?, onShot: (() -> Void)?, onRecord: (() -> Void)?, onControl: (() -> Void)?
+    /// size of the video frames (for click → iPhone coordinate mapping)
+    var videoSize: CGSize = .zero
+    private(set) var ctlBtn: NSButton!, homeBtn: NSButton!
+    /// iPhone Control on: clicks/drags/scroll/keys go to the phone
+    var controlling = false { didSet { updateToolbar(); window?.invalidateCursorRects(for: self); if controlling { window?.makeKeyAndOrderFront(nil); window?.makeFirstResponder(self) } } }
+    @objc private func tapControl() { onControl?() }
+    @objc private func tapHome() {
+        #if !MAS
+        PhoneControl.shared.home()
+        #endif
+    }
+    private var recording = false, recElapsed: TimeInterval = 0
+    private func updateToolbar() {
+        var bs: [NSButton] = [toolbar.subviews[0] as! NSButton, toolbar.subviews[1] as! NSButton, recBtn]
+        #if !MAS
+        bs += [ctlBtn]; if controlling { bs.append(homeBtn) }
+        #endif
+        homeBtn?.isHidden = !controlling
+        ctlBtn?.contentTintColor = controlling ? NSColor(srgbRed: 0.35, green: 0.93, blue: 0.88, alpha: 1) : .white
+        ctlBtn?.image = NSImage(systemSymbolName: controlling ? "hand.tap.fill" : "hand.tap", accessibilityDescription: nil)
+        for (i, b) in bs.enumerated() { b.frame = NSRect(x: 6 + CGFloat(i) * 30, y: 1, width: 26, height: 24) }
+        let w = 6 + CGFloat(bs.count) * 30 + 2
+        recLabel.frame = NSRect(x: w - 2, y: 5, width: 46, height: 16)
+        recLabel.isHidden = !recording
+        toolbar.frame.size.width = w + (recording ? 48 : 0)
+        needsLayout = true
+    }
     @objc private func tapClose() { onClose?() }
     @objc private func tapShot() { onShot?() }
     @objc private func tapRec() { onRecord?() }
     func setRecording(_ on: Bool, elapsed: TimeInterval = 0) {
         recBtn.image = NSImage(systemSymbolName: on ? "stop.circle.fill" : "record.circle", accessibilityDescription: nil)
         recBtn.contentTintColor = on ? NSColor.systemRed : .white
-        recLabel.isHidden = !on
+        recording = on
         recLabel.stringValue = String(format: "%02d:%02d", Int(elapsed) / 60, Int(elapsed) % 60)
-        toolbar.frame.size.width = on ? 146 : 98
-        needsLayout = true
+        updateToolbar()
     }
     var devRect: NSRect { NSRect(x: 0, y: 0, width: bounds.width, height: max(1, bounds.height - Self.header)) }
 
@@ -198,10 +224,16 @@ final class BezelView: NSView {
         recBtn = btn("record.circle", "Record (⌘R)", #selector(tapRec))
         recLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .bold); recLabel.textColor = .white
         recLabel.isHidden = true
-        for (i, b) in [close, shot, recBtn!].enumerated() { b.frame = NSRect(x: 6 + CGFloat(i) * 30, y: 1, width: 26, height: 24); toolbar.addSubview(b) }
-        recLabel.frame = NSRect(x: 96, y: 5, width: 46, height: 16); toolbar.addSubview(recLabel)
+        for b in [close, shot, recBtn!] { toolbar.addSubview(b) }
+        #if !MAS
+        ctlBtn = btn("hand.tap", "Control iPhone (click = tap, drag = swipe, type = keyboard)", #selector(tapControl))
+        homeBtn = btn("house.fill", "Home Screen", #selector(tapHome))
+        toolbar.addSubview(ctlBtn); toolbar.addSubview(homeBtn)
+        #endif
+        toolbar.addSubview(recLabel)
         toolbar.frame = NSRect(x: 0, y: 0, width: 98, height: 26)
         addSubview(toolbar)
+        updateToolbar()
         setMessage(App.waitText)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -281,9 +313,80 @@ final class BezelView: NSView {
     }
     override func setFrameSize(_ s: NSSize) { super.setFrameSize(s); window?.invalidateCursorRects(for: self) }
 
+    // MARK: iPhone Control input
+    /// point in this view → normalized point on the iPhone screen (0…1, top-left origin), nil if outside the picture
+    func phonePoint(_ p: NSPoint) -> CGPoint? {
+        let r = screenHost.frame
+        guard hasVideo, r.contains(p) else { return nil }
+        let vs = videoSize.width > 0 ? videoSize : r.size
+        let sc = max(r.width / vs.width, r.height / vs.height)     // resizeAspectFill
+        let dw = vs.width * sc, dh = vs.height * sc
+        let x = (p.x - r.minX - (r.width - dw) / 2) / dw, y = (p.y - r.minY - (r.height - dh) / 2) / dh
+        return CGPoint(x: max(0, min(1, x)), y: max(0, min(1, 1 - y)))
+    }
+    override var acceptsFirstResponder: Bool { true }
+    private var scrollAcc = CGSize.zero, scrollAt: CGPoint?
+    override func scrollWheel(with e: NSEvent) {
+        #if !MAS
+        guard controlling, let n = phonePoint(convert(e.locationInWindow, from: nil)) else { super.scrollWheel(with: e); return }
+        if e.phase == .began || scrollAt == nil { scrollAt = n; scrollAcc = .zero }
+        scrollAcc.width += e.scrollingDeltaX; scrollAcc.height += e.scrollingDeltaY
+        let done = e.phase == .ended || e.phase == .cancelled || (e.phase == [] && e.momentumPhase == [])
+        if done, let a = scrollAt {
+            let r = screenHost.frame
+            let b = CGPoint(x: a.x + scrollAcc.width / max(1, r.width) * 1.6, y: a.y - scrollAcc.height / max(1, r.height) * 1.6)
+            if hypot(b.x - a.x, b.y - a.y) > 0.01 { PhoneControl.shared.drag(a, b, seconds: 0.25) }
+            scrollAt = nil
+        }
+        #else
+        super.scrollWheel(with: e)
+        #endif
+    }
+    override func keyDown(with e: NSEvent) {
+        #if !MAS
+        guard controlling else { super.keyDown(with: e); return }
+        if e.modifierFlags.contains(.command) { super.keyDown(with: e); return }
+        var s = e.characters ?? ""
+        switch e.keyCode {
+        case 51: s = "\u{8}"          // delete
+        case 36, 76: s = "\n"         // return
+        case 53: PhoneControl.shared.home(); return   // esc = Home
+        default: break
+        }
+        if !s.isEmpty { PhoneControl.shared.type(s) }
+        #else
+        super.keyDown(with: e)
+        #endif
+    }
+    override func performKeyEquivalent(with e: NSEvent) -> Bool {
+        #if !MAS
+        // ⌘H while controlling = Home screen
+        if controlling, e.modifierFlags.contains(.command), e.charactersIgnoringModifiers == "h" { PhoneControl.shared.home(); return true }
+        #endif
+        return super.performKeyEquivalent(with: e)
+    }
+
     override func mouseDown(with e: NSEvent) {
         guard let win = window else { return }
         let ed = edges(convert(e.locationInWindow, from: nil))
+        #if !MAS
+        if controlling, !(ed.l || ed.r || ed.b || ed.t), let start = phonePoint(convert(e.locationInWindow, from: nil)) {
+            let t0 = e.timestamp, p0 = e.locationInWindow
+            var moved = false, last = start
+            while let ev = win.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+                if let n = phonePoint(convert(ev.locationInWindow, from: nil)) { last = n }
+                if hypot(ev.locationInWindow.x - p0.x, ev.locationInWindow.y - p0.y) > 5 { moved = true }
+                if ev.type == .leftMouseUp {
+                    let dt = ev.timestamp - t0
+                    if moved { PhoneControl.shared.drag(start, last, seconds: dt) }
+                    else if dt > 0.6 { PhoneControl.shared.longPress(start) }
+                    else { PhoneControl.shared.tap(start) }
+                    break
+                }
+            }
+            return
+        }
+        #endif
         guard ed.l || ed.r || ed.b || ed.t else { win.performDrag(with: e); return }
         let hd = Self.header
         let start = NSEvent.mouseLocation, f0 = win.frame, aspect = f0.width / max(1, f0.height - hd)
@@ -584,7 +687,7 @@ final class MirrorWindow: NSObject, NSWindowDelegate {
     override init() {
         let o = Geo.outer(for: videoSize, style: .black)
         let sz = NSSize(width: o.width / o.height * 720, height: 720)
-        window = NSWindow(contentRect: NSRect(origin: .zero, size: sz), styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
+        window = KeyWindow(contentRect: NSRect(origin: .zero, size: sz), styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
         view = BezelView(frame: NSRect(origin: .zero, size: sz))
         super.init()
         window.isOpaque = false
@@ -634,7 +737,7 @@ final class MirrorWindow: NSObject, NSWindowDelegate {
         let sz = CGSize(width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb))
         DispatchQueue.main.async { [self] in
             if !view.hasVideo { view.hasVideo = true }
-            if sz != videoSize { videoSize = sz; applySize(animate: true) }
+            if sz != videoSize { videoSize = sz; view.videoSize = sz; applySize(animate: true) }
             view.show(pb)
         }
     }
@@ -808,6 +911,14 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
         buildWelcome()
         decoder.onFrame = { [weak self] pb in self?.mirror.push(pb) }
         mirror.view.onShot = { [weak self] in self?.screenshot() }
+        #if !MAS
+        mirror.view.onControl = { [weak self] in self?.toggleControl() }
+        NotificationCenter.default.addObserver(forName: PhoneControl.changed, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            let on = PhoneControl.shared.isOn
+            if self.mirror.view.controlling != on { self.mirror.view.controlling = on }
+        }
+        #endif
         mirror.onLocked = { [weak self] in
             guard let self else { return }
             if self.mirror.recorder.isRecording { self.toggleRecord() }
@@ -1153,6 +1264,16 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
     }
 
     func showWelcome() { welcome.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
+    func showMirror() { mirror.present() }
+    #if !MAS
+    @objc func openControl() { ControlWindow.shared.show() }
+    /// toolbar hand button: turn control on/off (opens setup when needed)
+    func toggleControl() {
+        let c = PhoneControl.shared
+        if c.isOn { mirror.view.controlling.toggle(); return }
+        ControlWindow.shared.show()
+    }
+    #endif
 
     // MARK: Actions
     @objc func mirrorPhone() {
@@ -1267,6 +1388,7 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
         am.addItem(.separator())
         #if !MAS
         let rn = NSMenuItem(title: "Wireless Name…", action: #selector(renameReceiver), keyEquivalent: ""); rn.target = self; am.addItem(rn)
+        let ctl = NSMenuItem(title: "iPhone Control (Developer)…", action: #selector(openControl), keyEquivalent: "k"); ctl.keyEquivalentModifierMask = [.command, .option]; ctl.target = self; am.addItem(ctl)
         #endif
         am.addItem(.separator())
         am.addItem(withTitle: "Hide Vitrin Mirror", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
@@ -1339,6 +1461,8 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
 }
 
 final class FlippedView: NSView { override var isFlipped: Bool { true } }
+/// borderless window that can take keyboard input (typing to the iPhone)
+final class KeyWindow: NSWindow { override var canBecomeKey: Bool { true } }
 
 if let i = CommandLine.arguments.firstIndex(of: "--frame"), i + 2 < CommandLine.arguments.count {
     // --frame <in.png> <out.png> [Black|Silver|Titanium]
