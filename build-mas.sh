@@ -23,6 +23,20 @@ for ARCH in arm64 x86_64; do
 done
 lipo -create build/VitrinMirrorMAS-arm64 build/VitrinMirrorMAS-x86_64 -output "$A/Contents/MacOS/VitrinMirror"
 cp "Vitrin Mirror.app/Contents/Resources/AppIcon.icns" "$A/Contents/Resources/AppIcon.icns" 2>/dev/null || { bash build.sh >/dev/null; cp "Vitrin Mirror.app/Contents/Resources/AppIcon.icns" "$A/Contents/Resources/"; }
+# App Store requires an asset catalog (Assets.car) with the app icon
+XC=build/mas-assets/Assets.xcassets; SET=$XC/AppIcon.appiconset
+rm -rf build/mas-assets; mkdir -p "$SET"
+echo '{"info":{"version":1,"author":"xcode"}}' > "$XC/Contents.json"
+IMGS=""
+for s in 16 32 128 256 512; do
+  sips -z $s $s site-assets/icon-1024.png --out "$SET/icon_${s}.png" >/dev/null
+  sips -z $((s*2)) $((s*2)) site-assets/icon-1024.png --out "$SET/icon_${s}@2x.png" >/dev/null
+  IMGS="$IMGS{\"idiom\":\"mac\",\"size\":\"${s}x${s}\",\"scale\":\"1x\",\"filename\":\"icon_${s}.png\"},{\"idiom\":\"mac\",\"size\":\"${s}x${s}\",\"scale\":\"2x\",\"filename\":\"icon_${s}@2x.png\"},"
+done
+echo "{\"images\":[${IMGS%,}],\"info\":{\"version\":1,\"author\":\"xcode\"}}" > "$SET/Contents.json"
+xcrun actool "$XC" --compile "$A/Contents/Resources" --platform macosx --minimum-deployment-target 14.0 \
+  --app-icon AppIcon --output-partial-info-plist build/mas-assets/partial.plist >/dev/null
+[ -f "$A/Contents/Resources/Assets.car" ] || { echo "actool failed: no Assets.car"; exit 1; }
 cp "$PROFILE" "$A/Contents/embedded.provisionprofile"
 cat > "$A/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>

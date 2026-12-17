@@ -4,3 +4,6 @@ dist/
 *.app
 .DS_Store
 tools/
+promo/grok/
+promo/raw/
+promo/out/
