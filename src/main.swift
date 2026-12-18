@@ -899,7 +899,7 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
         LicenseWindow.shared.show()
         #endif
     }
-    @objc func buyPro() { NSWorkspace.shared.open(License.pricingURL) }
+    @objc func buyPro() { openLicense() }
 
     func applicationDidFinishLaunching(_ n: Notification) {
         License.shared.revalidate()
@@ -1492,6 +1492,17 @@ if let i = CommandLine.arguments.firstIndex(of: "--export-icon"), i + 1 < Comman
     exit(0)
 }
 #if !MAS
+if let i = CommandLine.arguments.firstIndex(of: "--license-shot"), i + 1 < CommandLine.arguments.count {
+    // --license-shot <png>: open the Pro window, wait for the plan prices from the server, save a picture of it, quit
+    let out = CommandLine.arguments[i + 1]
+    NSApplication.shared.setActivationPolicy(.accessory)
+    DispatchQueue.main.async {
+        LicenseWindow.shared.show()
+        if let m = ProcessInfo.processInfo.environment["VM_SHOT_BUY"] { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { LicenseWindow.shared.testBuy(m) } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { LicenseWindow.shared.snapshot(out); exit(0) }
+    }
+    NSApplication.shared.run()
+}
 if let i = CommandLine.arguments.firstIndex(of: "--license-test"), i + 1 < CommandLine.arguments.count {
     // --license-test <KEY>: activate → validate → deactivate against the live server (real code path)
     let L = License.shared

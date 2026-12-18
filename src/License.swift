@@ -130,7 +130,7 @@ final class License {
     }
 
     // MARK: network
-    private func call(_ ep: String, _ body: [String: String], _ done: @escaping (Result<[String: Any], Error>) -> Void) {
+    func call(_ ep: String, _ body: [String: Any], _ done: @escaping (Result<[String: Any], Error>) -> Void) {
         var r = URLRequest(url: Self.api.appendingPathComponent(ep))
         r.httpMethod = "POST"; r.timeoutInterval = 20
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -259,47 +259,154 @@ enum Watermark {
     }
 }
 
-// MARK: - License window
-final class LicenseWindow: NSObject {
+// MARK: - License window (website edition: plans + checkout + key)
+private final class FlipView: NSView { override var isFlipped: Bool { true } }
+
+final class LicenseWindow: NSObject, NSTextFieldDelegate {
     static let shared = LicenseWindow()
+    struct Plan { let id, name, per: String; let price: Int; let best: Bool }
+    static let site = "https://vitrinmirror.com"
+    private var plans: [Plan] = [
+        Plan(id: "monthly", name: "Monthly", per: "/ month", price: 5, best: false),
+        Plan(id: "yearly", name: "Yearly", per: "/ year", price: 19, best: true),
+        Plan(id: "lifetime", name: "Lifetime", per: "one-time", price: 49, best: false),
+    ]
     private var win: NSWindow?
+    private let root = FlipView()
+    private let shop = FlipView()      // plans + e-mail + consent (hidden when licensed)
+    private let keyBox = FlipView()    // key field + activate + links
     private let field = NSTextField()
+    private let email = NSTextField()
+    private let agree = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let status = NSTextField(labelWithString: "")
+    private let shopStatus = NSTextField(labelWithString: "")
     private let planLabel = NSTextField(labelWithString: "")
+    private let keyTitle = NSTextField(labelWithString: "Already have a license key?")
     private let button = NSButton()
-    private let buy = NSButton()
+    private var cards: [(price: NSTextField, per: NSTextField, buy: NSButton)] = []
+    private let W: CGFloat = 600, shopH: CGFloat = 338
 
     func show(prefill: String? = nil) {
-        if win == nil { build() }
+        if win == nil { build(); loadPlans() }
         if let p = prefill { field.stringValue = p }
         refresh()
         win?.center(); win?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         if prefill != nil { activate() }
     }
 
+    private func label(_ t: String, _ size: CGFloat, _ w: NSFont.Weight = .regular, _ c: NSColor = .labelColor) -> NSTextField {
+        let l = NSTextField(labelWithString: t); l.font = .systemFont(ofSize: size, weight: w); l.textColor = c; return l
+    }
+    private func wrap(_ l: NSTextField, lines: Int) { l.maximumNumberOfLines = lines; l.lineBreakMode = .byWordWrapping; l.cell?.wraps = true }
+    private func linkText(_ parts: [(String, String?)], size: CGFloat) -> NSAttributedString {
+        let a = NSMutableAttributedString()
+        for (t, u) in parts {
+            var at: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: size), .foregroundColor: NSColor.secondaryLabelColor]
+            if let u, let url = URL(string: u) { at[.link] = url; at[.foregroundColor] = App.teal }
+            a.append(NSAttributedString(string: t, attributes: at))
+        }
+        return a
+    }
+    private func linkLabel(_ parts: [(String, String?)], size: CGFloat) -> NSTextField {
+        let l = NSTextField(labelWithAttributedString: linkText(parts, size: size))
+        l.isSelectable = true; l.allowsEditingTextAttributes = true; return l
+    }
+
     private func build() {
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 250), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: W, height: 560), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         w.title = "Vitrin Mirror Pro"; w.isReleasedWhenClosed = false
-        let v = NSView(frame: w.contentRect(forFrameRect: w.frame))
-        let icon = NSImageView(frame: NSRect(x: 24, y: 160, width: 64, height: 64)); icon.image = App.makeIcon(128)
-        let t = NSTextField(labelWithString: "Vitrin Mirror Pro"); t.font = .systemFont(ofSize: 20, weight: .bold)
-        t.frame = NSRect(x: 104, y: 194, width: 330, height: 26)
+        root.frame = NSRect(x: 0, y: 0, width: W, height: 560)
+        let icon = NSImageView(frame: NSRect(x: 24, y: 20, width: 56, height: 56)); icon.image = App.makeIcon(128)
+        let t = label("Vitrin Mirror Pro", 20, .bold); t.frame = NSRect(x: 96, y: 20, width: 480, height: 26)
         planLabel.font = .systemFont(ofSize: 13); planLabel.textColor = .secondaryLabelColor
-        planLabel.frame = NSRect(x: 104, y: 148, width: 330, height: 42); planLabel.maximumNumberOfLines = 3; planLabel.lineBreakMode = .byWordWrapping; planLabel.cell?.wraps = true
-        field.placeholderString = "VM-XXXX-XXXX-XXXX-XXXX"
-        field.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
-        field.frame = NSRect(x: 24, y: 116, width: 412, height: 28)
-        status.frame = NSRect(x: 24, y: 76, width: 412, height: 34); status.maximumNumberOfLines = 2
-        status.font = .systemFont(ofSize: 12); status.lineBreakMode = .byWordWrapping
-        button.bezelStyle = .rounded; button.controlSize = .large; button.bezelColor = App.teal
-        button.frame = NSRect(x: 296, y: 22, width: 140, height: 34); button.target = self; button.keyEquivalent = "\r"
-        buy.title = "Buy Pro…"; buy.target = self; buy.action = #selector(buyPro)
-        buy.bezelStyle = .rounded; buy.controlSize = .large
-        buy.frame = NSRect(x: 24, y: 22, width: 120, height: 34)
-        for x in [icon, t, planLabel, field, status, button, buy] as [NSView] { v.addSubview(x) }
-        w.contentView = v
+        planLabel.frame = NSRect(x: 96, y: 48, width: 480, height: 36); wrap(planLabel, lines: 2)
+        for x in [icon, t, planLabel] as [NSView] { root.addSubview(x) }
+
+        // plans
+        shop.frame = NSRect(x: 0, y: 96, width: W, height: shopH)
+        let cw: CGFloat = (W - 48 - 24) / 3
+        for (i, p) in plans.enumerated() {
+            let c = NSView(frame: NSRect(x: 24 + CGFloat(i) * (cw + 12), y: 10, width: cw, height: 168))
+            c.wantsLayer = true; c.layer?.cornerRadius = 12
+            c.layer?.borderWidth = p.best ? 2 : 1
+            c.layer?.borderColor = (p.best ? App.teal : NSColor.separatorColor).cgColor
+            c.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+            let n = label(p.name, 15, .semibold); n.frame = NSRect(x: 16, y: 132, width: cw - 32, height: 20)
+            if p.best {
+                let b = label("Best value", 11, .bold, App.teal); b.alignment = .right
+                b.frame = NSRect(x: 16, y: 134, width: cw - 32, height: 16); c.addSubview(b)
+            }
+            let pr = label("$\(p.price)", 30, .bold); pr.frame = NSRect(x: 16, y: 88, width: cw - 32, height: 38)
+            let pe = label(p.per, 12, .regular, .secondaryLabelColor); pe.frame = NSRect(x: 16, y: 68, width: cw - 32, height: 16)
+            let buy = NSButton(title: "Buy \(p.name)", target: self, action: #selector(buyPlan(_:)))
+            buy.tag = i; buy.bezelStyle = .rounded; buy.controlSize = .large
+            if p.best { buy.bezelColor = App.teal }
+            buy.frame = NSRect(x: 12, y: 14, width: cw - 24, height: 34)
+            for x in [n, pr, pe, buy] as [NSView] { c.addSubview(x) }
+            shop.addSubview(c)
+            cards.append((pr, pe, buy))
+        }
+        let feat = label("Every plan: unlimited mirroring · no “Vitrin Mirror” mark · wireless & cable · up to 3 Macs", 12, .regular, .secondaryLabelColor)
+        feat.alignment = .center; feat.frame = NSRect(x: 24, y: 186, width: W - 48, height: 16); shop.addSubview(feat)
+        let el = label("Your e-mail for the license key", 12, .semibold); el.frame = NSRect(x: 24, y: 214, width: 400, height: 16)
+        email.placeholderString = "you@example.com"; email.font = .systemFont(ofSize: 14)
+        email.frame = NSRect(x: 24, y: 234, width: W - 48, height: 26); email.delegate = self
+        email.stringValue = UserDefaults.standard.string(forKey: "buyEmail") ?? License.shared.email ?? ""
+        agree.frame = NSRect(x: 22, y: 270, width: 20, height: 20)
+        let al = linkLabel([("I agree to the ", nil), ("Terms (AGB)", Self.site + "/agb"), (" and have read the ", nil), ("Privacy Policy", Self.site + "/datenschutz"),
+                            (". I request immediate delivery of the license key and know that my right of withdrawal ends when delivery begins.", nil)], size: 11)
+        al.frame = NSRect(x: 46, y: 270, width: W - 70, height: 30); wrap(al, lines: 2)
+        shopStatus.frame = NSRect(x: 24, y: 304, width: W - 48, height: 30); shopStatus.font = .systemFont(ofSize: 12); wrap(shopStatus, lines: 2)
+        for x in [el, email, agree, al, shopStatus] as [NSView] { shop.addSubview(x) }
+        let sep = NSBox(frame: NSRect(x: 24, y: shopH - 1, width: W - 48, height: 1)); sep.boxType = .separator; shop.addSubview(sep)
+        root.addSubview(shop)
+
+        // key
+        keyBox.frame = NSRect(x: 0, y: 96 + shopH, width: W, height: 126)
+        keyTitle.font = .systemFont(ofSize: 12, weight: .semibold); keyTitle.frame = NSRect(x: 24, y: 12, width: 400, height: 16)
+        field.placeholderString = "VM-XXXX-XXXX-XXXX-XXXX"; field.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
+        field.frame = NSRect(x: 24, y: 34, width: W - 48 - 152, height: 28)
+        button.bezelStyle = .rounded; button.controlSize = .large; button.bezelColor = App.teal; button.target = self
+        button.frame = NSRect(x: W - 24 - 140, y: 31, width: 140, height: 34); button.keyEquivalent = "\r"
+        status.frame = NSRect(x: 24, y: 68, width: W - 48, height: 30); status.font = .systemFont(ofSize: 12); wrap(status, lines: 2)
+        let links = linkLabel([("Forgot your key?", Self.site + "/lost-key"), ("   ·   ", nil), ("Manage license & devices", Self.site + "/account"), ("   ·   ", nil), ("Help", Self.site + "/support")], size: 12)
+        links.frame = NSRect(x: 24, y: 100, width: W - 48, height: 18)
+        for x in [keyTitle, field, button, status, links] as [NSView] { keyBox.addSubview(x) }
+        root.addSubview(keyBox)
+
+        w.contentView = root
         win = w
         NotificationCenter.default.addObserver(forName: License.changed, object: nil, queue: .main) { [weak self] _ in self?.refresh() }
+    }
+
+    private func loadPlans() {
+        var r = URLRequest(url: License.api.appendingPathComponent("plans")); r.timeoutInterval = 10
+        URLSession.shared.dataTask(with: r) { d, _, _ in
+            guard let d, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let ps = j["plans"] as? [[String: Any]] else { return }
+            let got = ps.compactMap { p -> Plan? in
+                guard let id = p["id"] as? String, let n = p["name"] as? String, let pr = p["price"] as? Int else { return nil }
+                return Plan(id: id, name: n, per: p["per"] as? String ?? "", price: pr, best: p["best"] as? Bool ?? false)
+            }
+            DispatchQueue.main.async {
+                // keep the 3 cards; only update price texts of plans the server knows
+                for (i, p) in self.plans.enumerated() {
+                    guard let g = got.first(where: { $0.id == p.id }), i < self.cards.count else { continue }
+                    self.plans[i] = Plan(id: p.id, name: p.name, per: g.per, price: g.price, best: p.best)
+                    self.cards[i].price.stringValue = "$\(g.price)"; self.cards[i].per.stringValue = g.per
+                }
+            }
+        }.resume()
+    }
+
+    private func layout(licensed: Bool) {
+        shop.isHidden = licensed
+        var kb = keyBox.frame; kb.origin.y = licensed ? 96 : 96 + shopH; keyBox.frame = kb
+        let h = kb.maxY + 8
+        root.frame.size.height = h
+        guard let w = win else { return }
+        var f = w.frameRect(forContentRect: NSRect(x: 0, y: 0, width: W, height: h))
+        f.origin.x = w.frame.origin.x; f.origin.y = w.frame.maxY - f.height
+        w.setFrame(f, display: true)
     }
 
     private func refresh() {
@@ -308,20 +415,58 @@ final class LicenseWindow: NSObject {
             var s = L.planLabel
             if let e = L.expiryText { s += " · renews/expires \(e)" }
             if let m = L.email { s += "\n\(m)" }
-            planLabel.stringValue = s; planLabel.maximumNumberOfLines = 2
+            planLabel.stringValue = s
+            keyTitle.stringValue = "Your license key"
             field.stringValue = L.key ?? ""; field.isEditable = false
             button.title = "Deactivate"; button.action = #selector(deactivate)
             status.stringValue = "Thank you! All Pro features are unlocked on this Mac."; status.textColor = .systemGreen
-            buy.isHidden = true
+            layout(licensed: true)
         } else {
             planLabel.stringValue = L.locked
-                ? "Your \(Int(License.freeMinutes)) free minutes are used up. Mirroring is locked until you get Vitrin Mirror Pro."
-                : "Try free: \(L.freeLeftText) of \(Int(License.freeMinutes)):00 minutes of mirroring left. Then Vitrin Mirror Pro is needed."
-            planLabel.maximumNumberOfLines = 2
+                ? "Your \(Int(License.freeMinutes)) free minutes are used up. Choose a plan to keep mirroring."
+                : "Try free: \(L.freeLeftText) of \(Int(License.freeMinutes)):00 minutes of mirroring left. Choose a plan for unlimited use."
+            keyTitle.stringValue = "Already have a license key?"
             field.isEditable = true
             button.title = "Activate"; button.action = #selector(activate)
             if status.textColor == .systemGreen { status.stringValue = "" }
-            buy.isHidden = false
+            layout(licensed: false)
+        }
+    }
+
+    /// test helper: render the window content to a PNG (used by --license-shot)
+    func testBuy(_ mail: String) { email.stringValue = mail; agree.state = .on; buyPlan(cards[1].buy) }
+    func snapshot(_ path: String) {
+        guard let v = win?.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
+        v.cacheDisplay(in: v.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+    }
+
+    private func shopMsg(_ s: String, _ c: NSColor) { shopStatus.stringValue = s; shopStatus.textColor = c }
+
+    @objc private func buyPlan(_ b: NSButton) {
+        guard b.tag < plans.count else { return }
+        let p = plans[b.tag]
+        let m = email.stringValue.trimmingCharacters(in: .whitespaces).lowercased()
+        guard m.range(of: #"^[^@\s]+@[^@\s]+\.[^@\s]+$"#, options: .regularExpression) != nil else {
+            shopMsg("Please enter your e-mail – your license key is sent there.", .systemRed); win?.makeFirstResponder(email); return
+        }
+        guard agree.state == .on else { shopMsg("Please tick the box to agree to the Terms before buying.", .systemRed); return }
+        UserDefaults.standard.set(m, forKey: "buyEmail")
+        cards.forEach { $0.buy.isEnabled = false }
+        shopMsg("Opening secure checkout…", .secondaryLabelColor)
+        License.shared.call("checkout", ["plan": p.id, "email": m, "agree": 1]) { [weak self] r in
+            guard let self else { return }
+            self.cards.forEach { $0.buy.isEnabled = true }
+            if case .success(let j) = r, let u = j["url"] as? String, let url = URL(string: u) {
+                if ProcessInfo.processInfo.environment["VM_NO_OPEN"] == nil { NSWorkspace.shared.open(url) } else { print("checkout url:", url.host ?? "") }
+                self.shopMsg("Checkout is open in your browser (\(p.name), $\(p.price)). After paying, click “Activate in Vitrin Mirror” – the app activates itself. The key is also e-mailed to \(m).", .secondaryLabelColor)
+            } else {
+                let e: String
+                switch r { case .success(let j): e = j["error"] as? String ?? ""; case .failure: e = "network" }
+                self.shopMsg(e == "bad_email" ? "This e-mail address does not look right." :
+                             e == "rate_limited" ? "Too many tries – please wait a few minutes." :
+                             "Checkout could not be started (\(e)). Check your internet connection and try again.", .systemRed)
+            }
         }
     }
 
@@ -339,5 +484,4 @@ final class LicenseWindow: NSObject {
         button.isEnabled = false
         License.shared.deactivate { [weak self] in self?.button.isEnabled = true; self?.status.stringValue = "Deactivated on this Mac."; self?.status.textColor = .secondaryLabelColor; self?.refresh() }
     }
-    @objc private func buyPro() { NSWorkspace.shared.open(License.pricingURL) }
 }
