@@ -46,3 +46,17 @@ def composite(f, q, screen_rgb, grow=1.035):
     lim = np.maximum(rgb[..., 0], rgb[..., 2]) * 1.08 + 8; rgb[..., 1] = np.where(near, np.minimum(rgb[..., 1], lim), rgb[..., 1])
     out = rgb * (1 - a) + warp.astype(np.float32) * a
     return np.clip(out, 0, 255).astype(np.uint8)
+
+def finger_track(frames, qs):
+    """per frame: None (no finger on the screen) or (x, y) of the fingertip in screen units 0..1 (topmost point of the finger)"""
+    out = []
+    for f, q in zip(frames, qs):
+        M = cv2.getPerspectiveTransform(q, np.float32([[0, 0], [400, 0], [400, 868], [0, 868]]))
+        g = cv2.warpPerspective(green_mask(f), M, (400, 868))
+        inside = (g[60:840, 16:384] < 128).astype(np.uint8)
+        inside = cv2.morphologyEx(inside, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+        ys, xs = np.nonzero(inside)
+        if len(ys) < 150: out.append(None); continue
+        top = ys.min(); sel = ys < top + 12
+        out.append(((xs[sel].mean() + 16) / 400, (top + 60) / 868))
+    return out

@@ -151,8 +151,8 @@ def _icons():
     return vc, teal
 IC_VC, IC_DEALER = _icons()
 HOME_APPS = [("Camera", (60, 60, 66), 1), ("Photos", (255, 255, 255), 0), ("Mail", (52, 120, 246), 1), ("Maps", (52, 199, 89), 3),
-             ("Music", (255, 59, 92), 0), ("Wallet", (24, 24, 28), 1), ("Dealer", None, "dealer"), ("Notes", (255, 204, 0), 2),
-             ("Weather", (90, 170, 250), 0), ("Clock", (30, 30, 34), 0), ("VitrinCar", None, "vc"), ("Settings", (142, 142, 147), 0),
+             ("Music", (255, 59, 92), 0), ("Podcasts", (175, 82, 222), 0), ("Dealer", None, "dealer"), ("Notes", (255, 204, 0), 2),
+             ("Weather", (90, 170, 250), 0), ("Clock", (30, 30, 34), 0), ("Wallet", (24, 24, 28), 1), ("Settings", (142, 142, 147), 0),
              ("Calendar", (255, 255, 255), 2), ("Podcasts", (175, 82, 222), 0), ("Health", (255, 255, 255), 3), ("Files", (52, 120, 246), 1)]
 def _home(apps=None, seed=0):
     w, h = SW * K, SH * K; y, x = np.mgrid[0:h, 0:w]; y = y / h; x = x / w
@@ -183,11 +183,11 @@ def _home(apps=None, seed=0):
         d.ellipse((x0 + s * 0.3, y0 + s * 0.3, x0 + s * 0.7, y0 + s * 0.7), outline=(255, 255, 255, 255), width=int(s * 0.07))
     return im.resize((SW, SH), Image.LANCZOS), {k: (v[0] / K, v[1] / K, v[2] / K) for k, v in pos.items()}
 HOME, ICON_POS = _home()
-HOME_APPS2 = [("Translate", (52, 120, 246), 2), ("Stocks", (24, 24, 28), 3), ("Books", (255, 149, 0), 1), ("TV", (24, 24, 28), 1),
+HOME_APPS2 = [("Translate", (52, 120, 246), 2), ("Stocks", (24, 24, 28), 3), ("Books", (255, 149, 0), 1), ("VitrinCar", None, "vc"),
               ("Fitness", (40, 40, 46), 0), ("Home", (255, 159, 10), 3), ("Shortcuts", (175, 82, 222), 1), ("Contacts", (142, 142, 147), 0),
               ("News", (255, 59, 48), 2), ("Voice Memos", (30, 30, 34), 2), ("Reminders", (255, 255, 255), 2), ("Tips", (255, 204, 0), 0),
               ("Find", (52, 199, 89), 0), ("Measure", (30, 30, 34), 3), ("Compass", (30, 30, 34), 0), ("Freeform", (255, 255, 255), 1)]
-HOME2, _ = _home(HOME_APPS2)
+HOME2, ICON_POS2 = _home(HOME_APPS2)
 def _dots(im, page):
     im = im.copy(); d = ImageDraw.Draw(im); y = SH * 0.845
     for i in range(2): d.ellipse((SW / 2 - 12 + i * 16 - 3.5, y - 3.5, SW / 2 - 12 + i * 16 + 3.5, y + 3.5), fill=(255, 255, 255, 255 if i == page else 110))
