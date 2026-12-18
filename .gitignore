@@ -7,3 +7,7 @@ tools/
 promo/grok/
 promo/raw/
 promo/out/
+promo/teaser/grok/
+promo/teaser/out/
+promo/teaser/vo/*.mp3
+promo/teaser/vo/*.json
