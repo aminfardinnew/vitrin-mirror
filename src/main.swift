@@ -719,6 +719,7 @@ final class MirrorWindow: NSObject, NSWindowDelegate {
     private var licObs: NSObjectProtocol?
 
     func push(_ pb: CVPixelBuffer) {
+        if Updater.shared.blocked { return }    // forced update: no picture until updated
         let now = CACurrentMediaTime()
         let L = License.shared
         if !L.hasLicense {
@@ -906,6 +907,12 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
         NotificationCenter.default.addObserver(forName: License.changed, object: nil, queue: .main) { [weak self] _ in self?.updatePlanBadge() }
         NSApp.setActivationPolicy(.regular)
         NSApp.applicationIconImage = Self.makeIcon(512)
+        Updater.shared.onBlock = { [weak self] in
+            guard let self else { return }
+            if self.mirror.recorder.isRecording { self.toggleRecord() }
+            self.mirror.window.orderOut(nil)
+        }
+        Updater.shared.start()
         enableScreenDevices()
         buildMenu()
         buildWelcome()
@@ -1380,6 +1387,7 @@ final class App: NSObject, NSApplicationDelegate, AVCaptureVideoDataOutputSample
         let appItem = NSMenuItem(); main.addItem(appItem)
         let am = NSMenu(); appItem.submenu = am
         am.addItem(withTitle: "About Vitrin Mirror", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let upd = NSMenuItem(title: "Check for Updates…", action: #selector(Updater.checkNow), keyEquivalent: ""); upd.target = Updater.shared; am.addItem(upd)
         am.addItem(.separator())
         let lic = NSMenuItem(title: "Vitrin Mirror Pro…", action: #selector(openLicense), keyEquivalent: "l"); lic.target = self; am.addItem(lic)
         #if !MAS

@@ -17,7 +17,7 @@ A="$OUT/$NAME.app"
 mkdir -p "$OUT" dist
 rm -rf "$A"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"
 for ARCH in arm64 x86_64; do
-  swiftc -swift-version 5 -O -D MAS -target $ARCH-apple-macos14.0 src/main.swift src/License.swift src/Store.swift \
+  swiftc -swift-version 5 -O -D MAS -target $ARCH-apple-macos14.0 src/main.swift src/License.swift src/Store.swift src/Update.swift \
     -framework Cocoa -framework AVFoundation -framework CoreMediaIO -framework VideoToolbox -framework CoreImage -framework IOKit -framework StoreKit \
     -o build/VitrinMirrorMAS-$ARCH
 done
@@ -67,6 +67,7 @@ cat > build/mas-entitlements.plist <<P
 <key>com.apple.application-identifier</key><string>$TEAM.$BID</string>
 <key>com.apple.developer.team-identifier</key><string>$TEAM</string>
 <key>com.apple.security.app-sandbox</key><true/>
+<key>com.apple.security.network.client</key><true/>
 <key>com.apple.security.device.camera</key><true/>
 <key>com.apple.security.files.user-selected.read-only</key><true/>
 <key>com.apple.security.assets.pictures.read-write</key><true/>

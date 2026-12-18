@@ -4,7 +4,7 @@
 #   bash build.sh release    -> also make + notarize + staple dist/VitrinMirror-<ver>.dmg
 set -e
 cd "$(dirname "$0")"
-VER=1.5
+VER=${VER:-1.6}
 NAME="Vitrin Mirror"
 D=deps
 A="$NAME.app"
@@ -14,7 +14,7 @@ clang -O2 -arch arm64 -arch x86_64 -mmacosx-version-min=14.0 -c src/bz_airplay.c
 rm -rf "$A"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"
 # universal: Apple Silicon + Intel
 for ARCH in arm64 x86_64; do
-  swiftc -swift-version 5 -O -target $ARCH-apple-macos14.0 -import-objc-header src/bz_airplay.h src/main.swift src/License.swift src/Control.swift build/bz_airplay.o \
+  swiftc -swift-version 5 -O -target $ARCH-apple-macos14.0 -import-objc-header src/bz_airplay.h src/main.swift src/License.swift src/Control.swift src/Update.swift build/bz_airplay.o \
     $D/universal/libairplay.a $D/universal/libplist.a $D/universal/libcrypto.a \
     -framework Cocoa -framework AVFoundation -framework CoreMediaIO -framework VideoToolbox -framework CoreImage -framework IOKit \
     -o build/VitrinMirror-$ARCH
